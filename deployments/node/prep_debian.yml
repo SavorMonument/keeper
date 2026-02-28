@@ -1,0 +1,39 @@
+- name: Upgrade Debian/Ubuntu packages
+  apt:
+    upgrade: dist
+    update_cache: yes
+
+- name: Install DRBD packages
+  apt:
+    name:
+      - drbd-utils
+    update_cache: yes
+    state: present
+
+- name: Install Docker dependencies
+  apt:
+    name:
+      - apt-transport-https
+      - ca-certificates
+      - curl
+      - gnupg
+      - lsb-release
+    update_cache: yes
+
+- name: Ensure keyring directory exists
+  file:
+    path: /usr/share/keyrings
+    state: directory
+    mode: "0755"
+
+- name: Download Docker GPG key
+  get_url:
+    url: "https://download.docker.com/linux/debian/gpg"
+    dest: /usr/share/keyrings/docker-archive-keyring.asc
+    mode: "0644"
+
+- name: Add Docker Repository with keyring reference
+  apt_repository:
+    repo: "deb [arch=amd64 signed-by=/usr/share/keyrings/docker-archive-keyring.asc] https://download.docker.com/linux/debian {{ ansible_distribution_release }} stable"
+    state: present
+    filename: docker-ce

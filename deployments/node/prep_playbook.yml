@@ -1,0 +1,96 @@
+- name: Configure Node hostname
+  hosts: nodes
+  become: yes
+  tasks:
+    - name: Adjoin new hostname to local hosts file
+      lineinfile:
+        path: /etc/hosts
+        regexp: "^127.0.0.1"
+        line: "127.0.0.1 localhost {{ inventory_hostname }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Update hostname to match inventory
+      hostname:
+        name: "{{ inventory_hostname }}"
+      notify: Reboot system
+
+  handlers:
+    - name: Reboot system
+      reboot:
+        reboot_timeout: 600 # Wait up to 10 minutes for the node to return
+        msg: "Reboot initiated by Ansible"
+
+- name: Prep Opearating System
+  hosts: nodes
+  tasks:
+    - name: Ensure DRBD kernel module is loaded
+      modprobe:
+        name: drbd
+        state: present
+
+    - name: Run Debian preparation
+      include_tasks: prep_debian.yml
+      when: ansible_os_family == "Debian"
+
+    - name: Run RedHat preparation
+      include_tasks: prep_redhat.yml
+      when: ansible_os_family == "RedHat"
+
+    - name: Install Docker Engine
+      package:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-buildx-plugin
+          - docker-compose-plugin
+        state: present
+
+    - name: Ensure Docker is started and enabled
+      service:
+        name: docker
+        state: started
+        enabled: yes
+
+- name: Configure DRBD
+  hosts: nodes
+  become: yes
+
+  tasks:
+    - name: Deploy DRBD resource configuration
+      template:
+        src: cluster_storage.res.j2
+        dest: "/etc/drbd.d/{{ drbd_resource_name }}.res"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart DRBD # Triggers a handler if the config changes
+
+    - name: Initialize DRBD metadata
+      command: drbdadm create-md --force {{ drbd_resource_name }}
+      register: md_result
+      failed_when: false # Ignore if already initialized
+      changed_when: "'initialized' in md_result.stdout"
+      notify: Restart DRBD # Triggers a handler if the config changes
+
+    - name: Check current DRBD status
+      command: drbdadm status {{ drbd_resource_name }}
+      register: drbd_status
+      changed_when: false
+
+    - name: Promote to primary for initial sync
+      shell: |
+        drbdadm primary --force {{ drbd_resource_name }}
+        drbdadm secondary {{ drbd_resource_name }}
+      when:
+        - is_primary | default(false)
+        - "'Inconsistent' in drbd_status.stdout"
+
+  handlers:
+    - name: Restart DRBD
+      service:
+        name: drbd
+        state: restarted
+        enabled: yes

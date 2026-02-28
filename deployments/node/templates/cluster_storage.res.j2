@@ -1,0 +1,12 @@
+resource {{ drbd_resource_name }} {
+    protocol B;
+    device    /dev/{{ drbd_device }};
+
+    {% for node_name in groups['nodes'] %}
+    on {{ node_name }} {
+        disk      {{ hostvars[node_name]['drbd_disk'] }};
+        address   {{ hostvars[node_name]['ansible_host'] }}:{{ drbd_port }};
+        meta-disk internal;
+    }
+    {% endfor %}
+}
