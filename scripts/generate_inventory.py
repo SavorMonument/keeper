@@ -20,6 +20,7 @@ def generate(config: dict[str, t.Any]):
   nodes = t.cast(list[dict[str, t.Any]], config.get("nodes", []))
   for idx, node in enumerate(nodes):
     inventory["nodes"]["hosts"][node["name"]] = {
+        "id": idx + 1,  # DRBD IDs start from 1
         "ansible_host": node.get("ip"),
         "ansible_user": node.get("ssh_user", "root"),
         "drbd_disk": node.get("drbd_disk"),

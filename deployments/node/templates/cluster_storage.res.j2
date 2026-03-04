@@ -11,6 +11,7 @@ resource {{ drbd_resource_name }} {
 
   {% for node_name in groups['nodes'] %}
   on {{ node_name }} {
+      node-id   {{ hostvars[node_name]['id'] }};
       disk      {{ hostvars[node_name]['drbd_disk'] }};
       address   {{ hostvars[node_name]['ansible_host'] }}:{{ drbd_port }};
       meta-disk internal;

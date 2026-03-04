@@ -42,7 +42,7 @@
   # debian 13 (trixie) does not yet have support for drbd kernel module version 9
   # Since we require this for
   become: true
-  tasks:
+  block:
     - name: Get current DRBD kernel version
       shell: "drbdadm --version | grep 'DRBD_KERNEL_VERSION_CODE' | cut -d'=' -f2"
       register: drbd_kernel_version

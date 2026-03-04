@@ -78,6 +78,16 @@
     - name: Check current DRBD status
       command: drbdadm status {{ drbd_resource_name }}
       register: drbd_status
+      failed_when: false
+      changed_when: false
+
+    - name: Up the DRBD resource if it is not active
+      command: drbdadm up cluster_storage
+      when: drbd_status.rc != 0
+
+    - name: Check current DRBD status
+      command: drbdadm status {{ drbd_resource_name }}
+      register: drbd_status
       changed_when: false
 
     - name: Promote to primary for initial sync
