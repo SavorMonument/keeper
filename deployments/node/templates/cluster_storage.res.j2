@@ -1,12 +1,23 @@
 resource {{ drbd_resource_name }} {
-    protocol B;
-    device    /dev/{{ drbd_device }};
+  protocol B;
+  device   {{ drbd_device }};
 
-    {% for node_name in groups['nodes'] %}
-    on {{ node_name }} {
-        disk      {{ hostvars[node_name]['drbd_disk'] }};
-        address   {{ hostvars[node_name]['ansible_host'] }}:{{ drbd_port }};
-        meta-disk internal;
-    }
-    {% endfor %}
+  options {
+    # Disables the requirement for a majority of nodes to be online
+    quorum off;
+    # Standard behavior for manual recovery
+    on-no-quorum io-error;
+  }
+
+  {% for node_name in groups['nodes'] %}
+  on {{ node_name }} {
+      disk      {{ hostvars[node_name]['drbd_disk'] }};
+      address   {{ hostvars[node_name]['ansible_host'] }}:{{ drbd_port }};
+      meta-disk internal;
+  }
+  {% endfor %}
+
+  connection-mesh {
+    hosts {% for node_name in groups['nodes'] %} {{ node_name }} {% endfor %};
+  }
 }

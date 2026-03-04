@@ -3,13 +3,6 @@
     upgrade: dist
     update_cache: yes
 
-- name: Install DRBD packages
-  apt:
-    name:
-      - drbd-utils
-    update_cache: yes
-    state: present
-
 - name: Install Docker dependencies
   apt:
     name:
@@ -37,3 +30,63 @@
     repo: "deb [arch=amd64 signed-by=/usr/share/keyrings/docker-archive-keyring.asc] https://download.docker.com/linux/debian {{ ansible_distribution_release }} stable"
     state: present
     filename: docker-ce
+
+- name: Install DRBD user side packages
+  apt:
+    name:
+      - drbd-utils
+    update_cache: yes
+    state: present
+
+- name: Check and Install DRBD 9 Kernel Module
+  # debian 13 (trixie) does not yet have support for drbd kernel module version 9
+  # Since we require this for
+  become: true
+  tasks:
+    - name: Get current DRBD kernel version
+      shell: "drbdadm --version | grep 'DRBD_KERNEL_VERSION_CODE' | cut -d'=' -f2"
+      register: drbd_kernel_version
+      failed_when: false
+      changed_when: false
+
+    - name: DRBD 9 Build and Install Block
+      block:
+        - name: Install build dependencies
+          apt:
+            name:
+              - build-essential
+              - "linux-headers-{{ ansible_kernel }}"
+              - coccinelle
+              - git
+              - patch
+            state: present
+            update_cache: yes
+
+        - name: Clone DRBD 9 repository
+          git:
+            repo: "https://github.com/LINBIT/drbd.git"
+            dest: /usr/local/src/drbd
+            version: drbd-9.3.0
+            recursive: yes
+
+        - name: Compile and Install
+          shell: |
+            make -j{{ ansible_processor_vcpus }}
+            make install
+            depmod -a
+          args:
+            chdir: /usr/local/src/drbd
+
+        - name: Reboot system
+          reboot:
+            reboot_timeout: 600 # Wait up to 10 minutes for the node to return
+            msg: "Reboot initiated by Ansible"
+
+      # This block only runs if the version code DOES NOT start with 0x09
+      when: drbd_kernel_version.stdout is not search('0x09')
+
+    - name: Final Version Verification
+      command: drbdadm --version
+      register: final_check
+      failed_when: "'0x09' not in final_check.stdout"
+      changed_when: false
