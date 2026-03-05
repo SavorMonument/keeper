@@ -71,15 +71,16 @@ func (p *ZMQPublisher) sendEvent(event *Event) {
 }
 
 func (p *ZMQPublisher) sendHeartbeat(nodeID int) {
-	heartbeatEvent := Event{
-		Type: HeartbeatEvent,
-		Data: map[string]any{
-			"id":        nodeID,
-			"timestamp": time.Now().Unix(),
-		},
+	heartbeatEvent, err := NewHeartbeatEvent(HeartbeatEventData{
+		ID:        nodeID,
+		Timestamp: time.Now().Unix(),
+	})
+	if err != nil {
+		slog.Error("Failed to construct heartbeat event", "error", err)
+		return
 	}
 	eventData, _ := json.Marshal(heartbeatEvent)
-	_, err := p.socket.Send(string(eventData), 0)
+	_, err = p.socket.Send(string(eventData), 0)
 	if err != nil {
 		slog.Error("Failed to publish heartbeat", "error", err)
 	}

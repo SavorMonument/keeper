@@ -212,27 +212,30 @@ func (c *Cluster) Start(ctx context.Context) error {
 		case event := <-clusterEventCh:
 			switch event.Type {
 			case NodeStateEvent:
-				idNum, _ := event.Data["id"].(json.Number).Int64()
-				id := int(idNum)
-				c.nodes[id].GatewayHealthy = event.Data["gatewayHealthy"].(bool)
-				roleNum, _ := event.Data["role"].(json.Number).Int64()
-				c.nodes[id].Role = Role(roleNum)
-				c.nodes[id].LastHeartbeat = time.Now().Unix()
+				d, err := event.ParseNodeStateEventData()
+				if err != nil {
+					slog.Error("Failed to parse node state event", "error", err)
+					continue
+				}
+				c.nodes[d.ID].GatewayHealthy = d.GatewayHealthy
+				c.nodes[d.ID].Role = d.Role
+				c.nodes[d.ID].LastHeartbeat = time.Now().Unix()
 				// In case of buffered events(after a transition), we want to do a node check only after we have all the latest states
 				// Sets the nodeCheck flag to trigger a node check after we have processed all buffered events
 				nodeCheck = true
 				slog.Debug("Received node state",
-					"node", c.nodes[id].Hostname,
-					"node_id", id,
-					"gatewayHealthy", c.nodes[id].GatewayHealthy,
-					"role", c.nodes[id].Role.String(),
+					"node", c.nodes[d.ID].Hostname,
+					"node_id", d.ID,
+					"gatewayHealthy", d.GatewayHealthy,
+					"role", d.Role.String(),
 				)
 			case HeartbeatEvent:
-				idNum, _ := event.Data["id"].(json.Number).Int64()
-				id := int(idNum)
-				tsNum, _ := event.Data["timestamp"].(json.Number).Int64()
-				c.nodes[id].LastHeartbeat = tsNum
-				// slog.Debug("Received heartbeat", "node", c.nodes[id].Hostname, "node_id", id, "timestamp", tsNum)
+				d, err := event.ParseHeartbeatEventData()
+				if err != nil {
+					slog.Error("Failed to parse heartbeat event", "error", err)
+					continue
+				}
+				c.nodes[d.ID].LastHeartbeat = d.Timestamp
 			case RequestStateEvent:
 				c.sendState(outgoingEventCh)
 			}
@@ -363,22 +366,20 @@ func (c *Cluster) shouldPromote() bool {
 }
 
 func (c *Cluster) sendState(outgoingEventCh chan<- *Event) {
-	stateEvent := &Event{
-		Type: NodeStateEvent,
-		Data: map[string]any{
-			"id":             c.thisNode,
-			"gatewayHealthy": c.nodes[c.thisNode].GatewayHealthy,
-			"role":           c.nodes[c.thisNode].Role,
-		},
+	stateEvent, err := NewNodeStateEvent(NodeStateEventData{
+		ID:             c.thisNode,
+		GatewayHealthy: c.nodes[c.thisNode].GatewayHealthy,
+		Role:           c.nodes[c.thisNode].Role,
+	})
+	if err != nil {
+		slog.Error("Failed to construct node state event", "error", err)
+		return
 	}
 	outgoingEventCh <- stateEvent
 }
 
 func (c *Cluster) sendRequestStates(outgoingEventCh chan<- *Event) {
-	requestStateEvent := &Event{
-		Type: RequestStateEvent,
-	}
-	outgoingEventCh <- requestStateEvent
+	outgoingEventCh <- NewRequestStateEvent()
 }
 
 func (c *Cluster) gatewayCheck(

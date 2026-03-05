@@ -661,14 +661,19 @@ func TestSendState(t *testing.T) {
 	if event.Type != NodeStateEvent {
 		t.Errorf("event.Type = %v, want NodeStateEvent", event.Type)
 	}
-	if id, ok := event.Data["id"].(int); !ok || id != 1 {
-		t.Errorf("event.Data[\"id\"] = %v, want 1", event.Data["id"])
+
+	d, err := event.ParseNodeStateEventData()
+	if err != nil {
+		t.Fatalf("ParseNodeStateEventData: %v", err)
 	}
-	if gw, ok := event.Data["gatewayHealthy"].(bool); !ok || !gw {
-		t.Errorf("event.Data[\"gatewayHealthy\"] = %v, want true", event.Data["gatewayHealthy"])
+	if d.ID != 1 {
+		t.Errorf("ID = %v, want 1", d.ID)
 	}
-	if role, ok := event.Data["role"].(Role); !ok || role != RolePrimary {
-		t.Errorf("event.Data[\"role\"] = %v, want RolePrimary", event.Data["role"])
+	if !d.GatewayHealthy {
+		t.Errorf("GatewayHealthy = false, want true")
+	}
+	if d.Role != RolePrimary {
+		t.Errorf("Role = %v, want RolePrimary", d.Role)
 	}
 }
 
