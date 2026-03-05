@@ -3,6 +3,12 @@
     upgrade: dist
     update_cache: yes
 
+- name: Install App dependencies
+  apt:
+    name:
+      - libzmq5
+    update_cache: yes
+
 - name: Install Docker dependencies
   apt:
     name:
@@ -30,6 +36,16 @@
     repo: "deb [arch=amd64 signed-by=/usr/share/keyrings/docker-archive-keyring.asc] https://download.docker.com/linux/debian {{ ansible_distribution_release }} stable"
     state: present
     filename: docker-ce
+
+- name: Install Docker Engine
+  package:
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-buildx-plugin
+      - docker-compose-plugin
+    state: present
 
 - name: Install DRBD user side packages
   apt:

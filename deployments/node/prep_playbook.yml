@@ -38,16 +38,6 @@
       include_tasks: prep_redhat.yml
       when: ansible_os_family == "RedHat"
 
-    - name: Install Docker Engine
-      package:
-        name:
-          - docker-ce
-          - docker-ce-cli
-          - containerd.io
-          - docker-buildx-plugin
-          - docker-compose-plugin
-        state: present
-
     - name: Ensure Docker is started and enabled
       service:
         name: docker

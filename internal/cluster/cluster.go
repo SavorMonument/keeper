@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -82,6 +83,9 @@ func (c *Cluster) findThisNode() error {
 
 // Start is the main cluster loop
 func (c *Cluster) Start(ctx context.Context) error {
+	// Ensure VIP is removed on startup in case it was left in an inconsistent state from a previous run
+	_ = vip.DelVIP(c.nodes[c.thisNode].vipInterface, c.vip)
+
 	if err := c.findThisNode(); err != nil {
 		return fmt.Errorf("failed to find self node: %w", err)
 	}
@@ -115,15 +119,20 @@ func (c *Cluster) Start(ctx context.Context) error {
 		case event := <-clusterEventCh:
 			switch event.Type {
 			case NodeState:
-				id := event.Data["id"].(int)
+				idNum, _ := event.Data["id"].(json.Number).Int64()
+				id := int(idNum)
 				c.nodes[id].gatewayHealthy = event.Data["gatewayHealthy"].(bool)
-				c.nodes[id].role = Role(event.Data["role"].(int))
+				roleNum, _ := event.Data["role"].(json.Number).Int64()
+				c.nodes[id].role = Role(roleNum)
 				// In case of buffered events(after a transition), we want to do a node check only after we have all the latest states
 				// Sets the nodeCheck flag to trigger a node check after we have processed all buffered events
 				nodeCheck = true
 			case Heartbeat:
-				id := event.Data["id"].(int)
-				c.nodes[id].lastHeartbeat = event.Data["timestamp"].(int64)
+				idNum, _ := event.Data["id"].(json.Number).Int64()
+				id := int(idNum)
+				tsNum, _ := event.Data["timestamp"].(json.Number).Int64()
+				c.nodes[id].lastHeartbeat = tsNum
+				slog.Debug("Received heartbeat", "node", c.nodes[id].hostname, "node_id", id, "timestamp", tsNum)
 			case RequestState:
 				c.sendState(outgoingEventCh)
 			}
@@ -281,7 +290,9 @@ func (c *Cluster) ZMQReceive(
 					}
 
 					var event Event
-					if err := json.Unmarshal([]byte(msg), &event); err != nil {
+					decoder := json.NewDecoder(bytes.NewReader([]byte(msg)))
+					decoder.UseNumber()
+					if err := decoder.Decode(&event); err != nil {
 						slog.Error("Failed to unmarshal event", "error", err)
 						continue
 					}

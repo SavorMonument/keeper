@@ -7,13 +7,13 @@ import typing as t
 def generate(config: dict[str, t.Any]):
   inventory = {
       "nodes": {
-          "hosts": {
-          },
+          "hosts": {},
           "vars": {
               "drbd_resource_name": config["drbd"]["resource_name"],
               "drbd_port": config["drbd"]["port"],
               "drbd_device": config["drbd"]["device"],
-          }
+              "deploy_location": config["deploy_location"],
+          },
       }
   }
 
@@ -24,13 +24,15 @@ def generate(config: dict[str, t.Any]):
         "ansible_host": node.get("ip"),
         "ansible_user": node.get("ssh_user", "root"),
         "drbd_disk": node.get("drbd_disk"),
-        "is_primary": (idx == 0)  # Designate the first node as the initial sync source
+        "is_primary": (
+            idx == 0
+        ),  # Designate the first node as the initial sync source
     }
 
   yaml.dump(inventory, sys.stdout, default_flow_style=False)
 
 
 if __name__ == "__main__":
-  with open("./config.yml", 'r') as file:
+  with open("./config.yml", "r") as file:
     config = t.cast(dict[str, t.Any], yaml.safe_load(file))
   generate(config)

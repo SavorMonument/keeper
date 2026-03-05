@@ -1,6 +1,7 @@
 #!/bin/bash
 
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
+REPO_DIR="${SCRIPT_DIR}/.."
 DEPLOYMENT_DIR=deployments/node
 
 generate_invetory_file() {
@@ -19,20 +20,34 @@ prep_os() {
     # --ask-become-pass\
 }
 
-if [ "$1" == "install" ]; then
-
-  if [ ! -f "${SCRIPT_DIR}/../.env" ]; then
-    echo "Error: .env file not found in the parent directory"
-    echo "Please create a .env file with the necessary environment variables before running this script."
+build_go() {
+  echo "Building keeper binary..."
+  mkdir -p "${REPO_DIR}/bin"
+  GOOS=linux GOARCH=amd64 go build \
+    -o "${REPO_DIR}/bin/keeper" \
+    "${REPO_DIR}/cmd/keeper"
+  if [ $? -ne 0 ]; then
+    echo "Failed to build keeper binary"
     exit 1
   fi
+  echo "Build complete: bin/keeper"
+}
 
-  set -a # Turn on auto-export
-  source "${SCRIPT_DIR}/../.env"
-  set +a # Turn off auto-export
+deploy_keeper() {
+  ansible-playbook \
+    -i "${DEPLOYMENT_DIR}/inventory.yml" \
+    "${DEPLOYMENT_DIR}/deploy_playbook.yml"
+}
 
+if [ "$1" == "full" ]; then
   generate_invetory_file
   prep_os
+  build_go
+  deploy_keeper
+elif [ "$1" == "deploy" ]; then
+  generate_invetory_file
+  build_go
+  deploy_keeper
 else
-  echo "Usage: $0 install"
+  echo "Usage: $0 full|deploy"
 fi
