@@ -37,7 +37,7 @@ func (m *mockVIPManager) DelVIP(ifaceName, vipAddr string) error {
 	return m.delErr
 }
 
-// fakePublisher implements Publisher for tests.
+// fakePublisher implements ClusterEventsPublisher for tests.
 type fakePublisher struct {
 	events []*Event
 	ch     chan *Event
@@ -56,14 +56,6 @@ func (f *fakePublisher) Start(_ context.Context, _ time.Duration, _ int) chan<- 
 	return f.ch
 }
 
-// fakeAddr implements net.Addr wrapping a *net.IPNet.
-// type fakeAddr struct {
-// 	ipNet *net.IPNet
-// }
-
-// func (f *fakeAddr) Network() string { return "ip+net" }
-// func (f *fakeAddr) String() string  { return f.ipNet.String() }
-
 // makeFakeInterfaceAddrs creates an InterfaceAddrFunc that returns the given IPs as /24 IPNets.
 func makeFakeInterfaceAddrs(ips ...string) InterfaceAddrFunc {
 	return func() ([]net.Addr, error) {
@@ -80,16 +72,19 @@ func makeFakeInterfaceAddrs(ips ...string) InterfaceAddrFunc {
 
 // --- Helper to build test clusters ---
 
-// newTestCluster builds a Cluster with n nodes, all with default (unhealthy, secondary) state.
+// newTestCluster builds a Cluster with n nodes, all with default state.
 // thisNode is set to the given index. All dependencies are faked.
+// Nodes start with RoleSecondary (matching NewClusterFromConfig behavior).
 func newTestCluster(nodeCount int, thisNodeIdx int) *Cluster {
 	nodes := make([]*Node, nodeCount)
 	for i := range nodeCount {
 		nodes[i] = &Node{
-			ID:           i,
-			Hostname:     fmt.Sprintf("node-%d", i),
-			IP:           fmt.Sprintf("10.0.0.%d", i+1),
-			VipInterface: "eth0",
+			ID:                  i,
+			Hostname:            fmt.Sprintf("node-%d", i),
+			IP:                  fmt.Sprintf("10.0.0.%d", i+1),
+			VipInterface:        "eth0",
+			Role:                RoleSecondary,
+			HearthbeatThreshold: 15 * time.Second, // 5s interval * 3
 		}
 	}
 
@@ -107,12 +102,13 @@ func newTestCluster(nodeCount int, thisNodeIdx int) *Cluster {
 }
 
 // setNodeHealthy marks a node as gateway-healthy with a recent heartbeat.
+// Since isHealthy() = GatewayHealthy && isReachable(), both must be set.
 func setNodeHealthy(n *Node) {
 	n.GatewayHealthy = true
 	n.LastHeartbeat = time.Now().Unix()
 }
 
-// setNodeUnhealthy marks a node as gateway-unhealthy.
+// setNodeUnhealthy marks a node as gateway-unhealthy with a stale heartbeat.
 func setNodeUnhealthy(n *Node) {
 	n.GatewayHealthy = false
 	n.LastHeartbeat = 0
@@ -202,7 +198,7 @@ func TestQuorumCheck(t *testing.T) {
 				setNodeUnhealthy(nodes[1])
 				setNodeUnhealthy(nodes[2])
 			},
-			want: true, // quorum = 3/2 = 1, self counts as +1 = 1 >= 1
+			want: true, // quorum = 3/2 = 1, healthy = 1 >= 1
 		},
 		{
 			name:             "3 nodes, 2 healthy (self + one other), gateway-as-witness",
@@ -214,7 +210,7 @@ func TestQuorumCheck(t *testing.T) {
 				setNodeHealthy(nodes[1])
 				setNodeUnhealthy(nodes[2])
 			},
-			want: true, // quorum=1, healthy = 1(other) + 1(self) = 2 >= 1
+			want: true, // quorum=1, healthy=2 >= 1
 		},
 		{
 			name:             "3 nodes, 2 healthy (self + one other), no gateway-as-witness",
@@ -226,7 +222,7 @@ func TestQuorumCheck(t *testing.T) {
 				setNodeHealthy(nodes[1])
 				setNodeUnhealthy(nodes[2])
 			},
-			want: true, // quorum=2, healthy = 1(other) + 1(self) = 2 >= 2
+			want: true, // quorum=2, healthy=2 >= 2
 		},
 		{
 			name:             "single node, healthy",
@@ -236,7 +232,7 @@ func TestQuorumCheck(t *testing.T) {
 			setupNodes: func(nodes []*Node) {
 				setNodeHealthy(nodes[0])
 			},
-			want: true, // quorum = 1/2 = 0, healthy = 0(CountF skips self) + 1(self) = 1 >= 0
+			want: true, // quorum = 1/2 = 0, healthy = 1 >= 0
 		},
 		{
 			name:             "single node, unhealthy (quorum=0, 0 >= 0 passes)",
@@ -255,13 +251,13 @@ func TestQuorumCheck(t *testing.T) {
 			gatewayAsWitness: true,
 			setupNodes: func(nodes []*Node) {
 				setNodeHealthy(nodes[0])
-				// Others are healthy but have stale heartbeats
+				// Others have gateway healthy but stale heartbeats → isHealthy() = false
 				nodes[1].GatewayHealthy = true
 				nodes[1].LastHeartbeat = time.Now().Add(-60 * time.Second).Unix()
 				nodes[2].GatewayHealthy = true
 				nodes[2].LastHeartbeat = time.Now().Add(-60 * time.Second).Unix()
 			},
-			want: true, // quorum=1, only self healthy+reachable → 0(CountF) + 1(self) = 1 >= 1
+			want: true, // quorum=1, only self healthy → 1 >= 1
 		},
 	}
 
@@ -304,7 +300,7 @@ func TestShouldPromote(t *testing.T) {
 			want: true,
 		},
 		{
-			name:      "not eligible: lower priority (higher-priority node is healthy+reachable)",
+			name:      "not eligible: lower priority (higher-priority node is healthy)",
 			nodeCount: 3,
 			thisNode:  1,
 			setupFunc: func(c *Cluster) {
@@ -318,7 +314,7 @@ func TestShouldPromote(t *testing.T) {
 			want: false,
 		},
 		{
-			name:      "not eligible: another node is primary",
+			name:      "not eligible: another healthy node is primary",
 			nodeCount: 3,
 			thisNode:  0,
 			setupFunc: func(c *Cluster) {
@@ -330,6 +326,22 @@ func TestShouldPromote(t *testing.T) {
 				setNodeUnhealthy(c.nodes[2])
 			},
 			want: false,
+		},
+		{
+			name:      "eligible: another node is primary but unhealthy (unreachable)",
+			nodeCount: 3,
+			thisNode:  0,
+			setupFunc: func(c *Cluster) {
+				c.state = StateHealthy
+				setNodeHealthy(c.nodes[0])
+				c.nodes[0].Role = RoleSecondary
+				// Node 1 is primary but unreachable
+				c.nodes[1].Role = RolePrimary
+				c.nodes[1].GatewayHealthy = true
+				c.nodes[1].LastHeartbeat = 0 // stale → isHealthy() = false
+				setNodeUnhealthy(c.nodes[2])
+			},
+			want: true,
 		},
 		{
 			name:      "not eligible: this node unhealthy",
@@ -422,11 +434,14 @@ func TestShouldDemote(t *testing.T) {
 			want: true,
 		},
 		{
-			name: "primary + both healthy → no demote",
+			name: "primary + both healthy, no higher-priority secondary → no demote",
 			setupFunc: func(c *Cluster) {
 				c.state = StateHealthy
 				c.nodes[0].Role = RolePrimary
 				setNodeHealthy(c.nodes[0])
+				// Other nodes are unhealthy
+				setNodeUnhealthy(c.nodes[1])
+				setNodeUnhealthy(c.nodes[2])
 			},
 			want: false,
 		},
@@ -439,11 +454,41 @@ func TestShouldDemote(t *testing.T) {
 			},
 			want: false,
 		},
+		{
+			name: "primary + higher-priority secondary is healthy → demote",
+			setupFunc: func(c *Cluster) {
+				// thisNode=0 is checked, but let's use thisNode=1 as primary
+				// Node 0 (higher priority) is secondary and healthy → should demote node 1
+			},
+			want: false, // placeholder, tested via next case
+		},
+	}
+
+	// Replace the last placeholder with a proper test
+	tests[4] = struct {
+		name      string
+		setupFunc func(c *Cluster)
+		want      bool
+	}{
+		name: "primary (node 1) + higher-priority secondary (node 0) is healthy → demote",
+		setupFunc: func(c *Cluster) {
+			c.state = StateHealthy
+			setNodeHealthy(c.nodes[0])
+			c.nodes[0].Role = RoleSecondary
+			setNodeHealthy(c.nodes[1])
+			c.nodes[1].Role = RolePrimary
+			setNodeUnhealthy(c.nodes[2])
+		},
+		want: true,
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := newTestCluster(3, 0)
+			// For the higher-priority demotion test, set thisNode=1
+			if tt.name == "primary (node 1) + higher-priority secondary (node 0) is healthy → demote" {
+				c.thisNode = 1
+			}
 			tt.setupFunc(c)
 
 			got := c.shouldDemote()
@@ -461,18 +506,20 @@ func TestCheckIfThisNodeNeedsAStateChange_Demotion(t *testing.T) {
 	vm := &mockVIPManager{}
 	c.vipManager = vm
 
-	// Setup: node 0 is Primary, but unhealthy → should demote
+	// Setup: node 0 is Primary, but gateway unhealthy → should demote
 	c.nodes[0].Role = RolePrimary
-	setNodeUnhealthy(c.nodes[0])
+	// Make node 0 unhealthy (gateway down) but reachable
+	c.nodes[0].GatewayHealthy = false
+	c.nodes[0].LastHeartbeat = time.Now().Unix()
 	setNodeUnhealthy(c.nodes[1])
 	setNodeUnhealthy(c.nodes[2])
 
 	outCh := make(chan *Event, 10)
 	c.checkIfThisNodeNeedsAStateChange(outCh)
 
-	// Vetestrify: role changed to Secondary
+	// Verify: role changed to Secondary
 	if c.nodes[0].Role != RoleSecondary {
-		t.Errorf("role = %d, want RoleSecondary(%d)", c.nodes[0].Role, RoleSecondary)
+		t.Errorf("role = %v, want RoleSecondary", c.nodes[0].Role)
 	}
 
 	// Verify: DelVIP was called
@@ -489,7 +536,7 @@ func TestCheckIfThisNodeNeedsAStateChange_Demotion(t *testing.T) {
 	}
 	event := <-outCh
 	if event.Type != NodeStateEvent {
-		t.Errorf("event.Type = %v, want NodeState", event.Type)
+		t.Errorf("event.Type = %v, want NodeStateEvent", event.Type)
 	}
 }
 
@@ -510,7 +557,7 @@ func TestCheckIfThisNodeNeedsAStateChange_Promotion(t *testing.T) {
 
 	// Verify: role changed to Primary
 	if c.nodes[0].Role != RolePrimary {
-		t.Errorf("role = %d, want RolePrimary(%d)", c.nodes[0].Role, RolePrimary)
+		t.Errorf("role = %v, want RolePrimary", c.nodes[0].Role)
 	}
 
 	// Verify: AddVIP was called
@@ -527,7 +574,7 @@ func TestCheckIfThisNodeNeedsAStateChange_Promotion(t *testing.T) {
 	}
 	event := <-outCh
 	if event.Type != NodeStateEvent {
-		t.Errorf("event.Type = %v, want NodeState", event.Type)
+		t.Errorf("event.Type = %v, want NodeStateEvent", event.Type)
 	}
 }
 
@@ -537,7 +584,7 @@ func TestCheckIfThisNodeNeedsAStateChange_NoChange(t *testing.T) {
 	vm := &mockVIPManager{}
 	c.vipManager = vm
 
-	// Setup: node 0 is Secondary, healthy, but node 1 is Primary → no promote, no demote
+	// Setup: node 0 is Secondary, healthy, but node 1 is healthy Primary → no promote, no demote
 	c.nodes[0].Role = RoleSecondary
 	setNodeHealthy(c.nodes[0])
 	setNodeHealthy(c.nodes[1])
@@ -549,7 +596,7 @@ func TestCheckIfThisNodeNeedsAStateChange_NoChange(t *testing.T) {
 
 	// Verify: role unchanged
 	if c.nodes[0].Role != RoleSecondary {
-		t.Errorf("role = %d, want RoleSecondary(%d)", c.nodes[0].Role, RoleSecondary)
+		t.Errorf("role = %v, want RoleSecondary", c.nodes[0].Role)
 	}
 
 	// Verify: no VIP calls
@@ -563,6 +610,36 @@ func TestCheckIfThisNodeNeedsAStateChange_NoChange(t *testing.T) {
 	// Verify: no events sent
 	if len(outCh) != 0 {
 		t.Errorf("expected 0 events on outCh, got %d", len(outCh))
+	}
+}
+
+func TestCheckIfThisNodeNeedsAStateChange_DemotesUnreachableToUnknown(t *testing.T) {
+	c := newTestCluster(3, 0)
+	vm := &mockVIPManager{}
+	c.vipManager = vm
+
+	// Setup: node 0 is healthy secondary, node 1 is primary but unreachable
+	setNodeHealthy(c.nodes[0])
+	c.nodes[0].Role = RoleSecondary
+	c.nodes[1].Role = RolePrimary
+	c.nodes[1].GatewayHealthy = true
+	c.nodes[1].LastHeartbeat = 0 // unreachable
+	setNodeUnhealthy(c.nodes[2])
+
+	outCh := make(chan *Event, 10)
+	c.checkIfThisNodeNeedsAStateChange(outCh)
+
+	// Verify: unreachable nodes were demoted to RoleUnknown
+	if c.nodes[1].Role != RoleUnknown {
+		t.Errorf("node 1 role = %v, want RoleUnknown", c.nodes[1].Role)
+	}
+	if c.nodes[2].Role != RoleUnknown {
+		t.Errorf("node 2 role = %v, want RoleUnknown", c.nodes[2].Role)
+	}
+
+	// Verify: node 0 should have been promoted since no healthy primary exists
+	if c.nodes[0].Role != RolePrimary {
+		t.Errorf("node 0 role = %v, want RolePrimary (should promote after unreachable primary demoted)", c.nodes[0].Role)
 	}
 }
 
@@ -582,7 +659,7 @@ func TestSendState(t *testing.T) {
 
 	event := <-outCh
 	if event.Type != NodeStateEvent {
-		t.Errorf("event.Type = %v, want NodeState", event.Type)
+		t.Errorf("event.Type = %v, want NodeStateEvent", event.Type)
 	}
 	if id, ok := event.Data["id"].(int); !ok || id != 1 {
 		t.Errorf("event.Data[\"id\"] = %v, want 1", event.Data["id"])
@@ -636,7 +713,7 @@ func TestStart_ProcessesNodeStateEvent(t *testing.T) {
 				Data: map[string]any{
 					"id":             json.Number("1"),
 					"gatewayHealthy": true,
-					"role":           json.Number("1"), // RolePrimary
+					"role":           json.Number(fmt.Sprintf("%d", RolePrimary)),
 				},
 			},
 		},
@@ -652,7 +729,7 @@ func TestStart_ProcessesNodeStateEvent(t *testing.T) {
 		t.Error("node 1 gatewayHealthy should be true after NodeState event")
 	}
 	if c.nodes[1].Role != RolePrimary {
-		t.Errorf("node 1 role = %d, want RolePrimary(%d)", c.nodes[1].Role, RolePrimary)
+		t.Errorf("node 1 role = %v, want RolePrimary", c.nodes[1].Role)
 	}
 }
 
@@ -731,14 +808,15 @@ func TestNewClusterFromConfig(t *testing.T) {
 			IP                    string `yaml:"ip"`
 			StoragePath           string `yaml:"storage_path"`
 			GatewayAsWitness      bool   `yaml:"gateway_as_witness"`
+			ZMQStartPort          int    `yaml:"zmq_start_port"`
 		}{
 			HearthbeatIntervalSec: 5,
 			IP:                    "10.0.0.100/24",
 			StoragePath:           "/data",
 			GatewayAsWitness:      true,
+			ZMQStartPort:          5000,
 		},
-		GatewayURI:   "gw.example.com:443",
-		ZMQStartPort: 5000,
+		GatewayURI: "gw.example.com:443",
 	}
 
 	c := NewClusterFromConfig(cfg)
@@ -749,11 +827,20 @@ func TestNewClusterFromConfig(t *testing.T) {
 	if c.nodes[0].Hostname != "node-0" {
 		t.Errorf("nodes[0].hostname = %q, want %q", c.nodes[0].Hostname, "node-0")
 	}
+	if c.nodes[0].Role != RoleSecondary {
+		t.Errorf("nodes[0].Role = %v, want RoleSecondary", c.nodes[0].Role)
+	}
+	if c.nodes[0].HearthbeatThreshold != 15*time.Second {
+		t.Errorf("nodes[0].HearthbeatThreshold = %v, want 15s", c.nodes[0].HearthbeatThreshold)
+	}
 	if c.heartbeatInterval != 5*time.Second {
 		t.Errorf("heartbeatInterval = %v, want 5s", c.heartbeatInterval)
 	}
 	if c.vip != "10.0.0.100/24" {
 		t.Errorf("vip = %q, want %q", c.vip, "10.0.0.100/24")
+	}
+	if c.zmqStarPort != 5000 {
+		t.Errorf("zmqStarPort = %d, want 5000", c.zmqStarPort)
 	}
 	if c.gatewayAsWitness != true {
 		t.Error("gatewayAsWitness should be true")
@@ -766,5 +853,34 @@ func TestNewClusterFromConfig(t *testing.T) {
 	}
 	if c.interfaceAddrs == nil {
 		t.Error("interfaceAddrs should not be nil")
+	}
+}
+
+// --- demoteUnreachableToUnknown tests ---
+
+func TestDemoteUnreachableToUnknown(t *testing.T) {
+	c := newTestCluster(3, 0)
+	setNodeHealthy(c.nodes[0])
+	c.nodes[0].Role = RolePrimary
+
+	// Node 1: reachable secondary
+	setNodeHealthy(c.nodes[1])
+	c.nodes[1].Role = RoleSecondary
+
+	// Node 2: unreachable secondary
+	c.nodes[2].GatewayHealthy = true
+	c.nodes[2].LastHeartbeat = 0 // stale
+	c.nodes[2].Role = RoleSecondary
+
+	c.demoteUnreachableToUnknown()
+
+	if c.nodes[0].Role != RolePrimary {
+		t.Errorf("node 0 role = %v, want RolePrimary (still reachable)", c.nodes[0].Role)
+	}
+	if c.nodes[1].Role != RoleSecondary {
+		t.Errorf("node 1 role = %v, want RoleSecondary (still reachable)", c.nodes[1].Role)
+	}
+	if c.nodes[2].Role != RoleUnknown {
+		t.Errorf("node 2 role = %v, want RoleUnknown (unreachable)", c.nodes[2].Role)
 	}
 }

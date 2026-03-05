@@ -40,7 +40,7 @@ func (p *ZMQPublisher) Start(
 	heartbeatInterval time.Duration,
 	nodeID int,
 ) chan<- *Event {
-	outgoing := make(chan *Event)
+	outgoing := make(chan *Event, 5)
 	heartbeatTicker := time.NewTicker(heartbeatInterval)
 
 	go func() {

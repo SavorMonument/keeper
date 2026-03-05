@@ -17,7 +17,7 @@ func DelVIP(ifaceName, vipAddr string) error {
 		return fmt.Errorf("interface %s not found: %w", ifaceName, err)
 	}
 
-	addr, err := netlink.ParseAddr(vipAddr) // e.g., "192.168.1.50/24"
+	addr, err := netlink.ParseAddr(vipAddr + "/32") // e.g., "192.168.1.50/24"
 	if err != nil {
 		return fmt.Errorf("invalid CIDR: %w", err)
 	}

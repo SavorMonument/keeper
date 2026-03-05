@@ -9,15 +9,28 @@ func TestNode_isHealthy(t *testing.T) {
 	tests := []struct {
 		name           string
 		gatewayHealthy bool
+		reachable      bool
 		want           bool
 	}{
-		{"healthy when gateway is healthy", true, true},
-		{"unhealthy when gateway is unhealthy", false, false},
+		{"healthy when gateway healthy and reachable", true, true, true},
+		{"unhealthy when gateway unhealthy", false, true, false},
+		{"unhealthy when unreachable", true, false, false},
+		{"unhealthy when both unhealthy and unreachable", false, false, false},
 	}
+
+	threshold := 15 * time.Second // HearthbeatThreshold = heartbeatInterval * 3
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			n := &Node{GatewayHealthy: tt.gatewayHealthy}
+			n := &Node{
+				GatewayHealthy:      tt.gatewayHealthy,
+				HearthbeatThreshold: threshold,
+			}
+			if tt.reachable {
+				n.LastHeartbeat = time.Now().Unix()
+			} else {
+				n.LastHeartbeat = 0
+			}
 			if got := n.isHealthy(); got != tt.want {
 				t.Errorf("isHealthy() = %v, want %v", got, tt.want)
 			}
@@ -26,7 +39,7 @@ func TestNode_isHealthy(t *testing.T) {
 }
 
 func TestNode_isReachable(t *testing.T) {
-	heartbeat := 5 * time.Second
+	threshold := 15 * time.Second // HearthbeatThreshold
 
 	tests := []struct {
 		name          string
@@ -39,8 +52,8 @@ func TestNode_isReachable(t *testing.T) {
 			true,
 		},
 		{
-			"reachable at boundary (just within 3x heartbeat)",
-			time.Now().Add(-14 * time.Second).Unix(),
+			"reachable at boundary (just within 2x threshold)",
+			time.Now().Add(-29 * time.Second).Unix(), // 2*15s = 30s window
 			true,
 		},
 		{
@@ -57,10 +70,13 @@ func TestNode_isReachable(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			n := &Node{LastHeartbeat: tt.lastHeartbeat}
-			if got := n.isReachable(heartbeat); got != tt.want {
-				t.Errorf("isReachable() = %v, want %v (lastHeartbeat=%d, threshold=%d)",
-					got, tt.want, tt.lastHeartbeat, time.Now().Add(-3*heartbeat).Unix())
+			n := &Node{
+				LastHeartbeat:       tt.lastHeartbeat,
+				HearthbeatThreshold: threshold,
+			}
+			if got := n.isReachable(); got != tt.want {
+				t.Errorf("isReachable() = %v, want %v (lastHeartbeat=%d, threshold=%v)",
+					got, tt.want, tt.lastHeartbeat, threshold)
 			}
 		})
 	}
