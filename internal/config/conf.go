@@ -22,9 +22,9 @@ type Config struct {
 		IP                    string `yaml:"ip"`
 		StoragePath           string `yaml:"storage_path"`
 		GatewayAsWitness      bool   `yaml:"gateway_as_witness"`
+		ZMQStartPort          int    `yaml:"zmq_start_port"`
 	} `yaml:"cluster"`
-	GatewayURI   string `yaml:"gateway_uri"`
-	ZMQStartPort int    `yaml:"zmq_start_port"`
+	GatewayURI string `yaml:"gateway_uri"`
 }
 
 func FromFile(path string) (*Config, error) {

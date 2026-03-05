@@ -3,16 +3,18 @@ package cluster
 type EventType int
 
 const (
-	NodeState EventType = iota
-	Heartbeat
-	RequestState
+	NodeStateEvent EventType = iota
+	HeartbeatEvent
+	RequestStateEvent
 )
 
 func (et EventType) String() string {
 	switch et {
-	case NodeState:
+	case NodeStateEvent:
 		return "NodeState"
-	case RequestState:
+	case HeartbeatEvent:
+		return "Heartbeat"
+	case RequestStateEvent:
 		return "RequestState"
 	default:
 		return "UnknownEventType"

@@ -8,7 +8,7 @@ import (
 
 func TestEvent_JSONRoundTrip(t *testing.T) {
 	original := Event{
-		Type: NodeState,
+		Type: NodeStateEvent,
 		Data: map[string]any{
 			"id":             1,
 			"gatewayHealthy": true,

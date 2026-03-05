@@ -29,32 +29,50 @@ func (s State) String() string {
 	}
 }
 
+type NodeState int
+
+const (
+	NodeStateUnknown NodeState = iota
+	NodeStateHealthy
+	NodeStateUnhealthy
+)
+
 type Role int
 
 const (
-	RoleSecondary Role = iota
+	RoleUnknown Role = iota
+	RoleSecondary
 	RolePrimary
-	RoleQuorum
+	RoleWitness
 )
+
+// Transition states
+// - Secondary -> Primary: when the current primary node becomes unhealthy, a secondary node can be promoted to primary.
+// - Primary -> Secondary: when the current primary node becomes healthy again, it can be demoted to secondary.
+// - Unknown -> Secondary: when a node starts up, it can be assigned the secondary role until it is promoted to primary or quorum.
+// - Unknown -> Primary
 
 func (r Role) String() string {
 	switch r {
+	case RoleUnknown:
+		return "Unknown"
 	case RoleSecondary:
 		return "Secondary"
 	case RolePrimary:
 		return "Primary"
-	case RoleQuorum:
-		return "Quorum"
+	case RoleWitness:
+		return "Witness"
 	default:
 		return "InvalidRole"
 	}
 }
 
 type Node struct {
-	ID           int
-	Hostname     string
-	IP           string
-	VipInterface string
+	ID                  int
+	Hostname            string
+	IP                  string
+	VipInterface        string
+	HearthbeatThreshold time.Duration
 
 	Role           Role
 	GatewayHealthy bool
@@ -66,11 +84,11 @@ type Node struct {
 }
 
 func (n *Node) isHealthy() bool {
-	return n.GatewayHealthy
+	return n.GatewayHealthy && n.isReachable()
 }
 
-func (n *Node) isReachable(heartBeat time.Duration) bool {
-	return n.LastHeartbeat > time.Now().Add(-3*heartBeat).Unix()
+func (n *Node) isReachable() bool {
+	return n.LastHeartbeat > time.Now().Add(-2*n.HearthbeatThreshold).Unix()
 }
 
 // func (n *Node) UpdateState() {

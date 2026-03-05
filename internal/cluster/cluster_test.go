@@ -470,7 +470,7 @@ func TestCheckIfThisNodeNeedsAStateChange_Demotion(t *testing.T) {
 	outCh := make(chan *Event, 10)
 	c.checkIfThisNodeNeedsAStateChange(outCh)
 
-	// Verify: role changed to Secondary
+	// Vetestrify: role changed to Secondary
 	if c.nodes[0].Role != RoleSecondary {
 		t.Errorf("role = %d, want RoleSecondary(%d)", c.nodes[0].Role, RoleSecondary)
 	}
@@ -488,7 +488,7 @@ func TestCheckIfThisNodeNeedsAStateChange_Demotion(t *testing.T) {
 		t.Fatalf("expected 1 event on outCh, got %d", len(outCh))
 	}
 	event := <-outCh
-	if event.Type != NodeState {
+	if event.Type != NodeStateEvent {
 		t.Errorf("event.Type = %v, want NodeState", event.Type)
 	}
 }
@@ -526,7 +526,7 @@ func TestCheckIfThisNodeNeedsAStateChange_Promotion(t *testing.T) {
 		t.Fatalf("expected 1 event on outCh, got %d", len(outCh))
 	}
 	event := <-outCh
-	if event.Type != NodeState {
+	if event.Type != NodeStateEvent {
 		t.Errorf("event.Type = %v, want NodeState", event.Type)
 	}
 }
@@ -581,7 +581,7 @@ func TestSendState(t *testing.T) {
 	}
 
 	event := <-outCh
-	if event.Type != NodeState {
+	if event.Type != NodeStateEvent {
 		t.Errorf("event.Type = %v, want NodeState", event.Type)
 	}
 	if id, ok := event.Data["id"].(int); !ok || id != 1 {
@@ -632,7 +632,7 @@ func TestStart_ProcessesNodeStateEvent(t *testing.T) {
 	c.eventSubscriber = &fakeSubscriber{
 		events: []*Event{
 			{
-				Type: NodeState,
+				Type: NodeStateEvent,
 				Data: map[string]any{
 					"id":             json.Number("1"),
 					"gatewayHealthy": true,
@@ -665,7 +665,7 @@ func TestStart_ProcessesHeartbeatEvent(t *testing.T) {
 	c.eventSubscriber = &fakeSubscriber{
 		events: []*Event{
 			{
-				Type: Heartbeat,
+				Type: HeartbeatEvent,
 				Data: map[string]any{
 					"id":        json.Number("2"),
 					"timestamp": json.Number(fmt.Sprintf("%d", now)),
@@ -693,7 +693,7 @@ func TestStart_ProcessesRequestStateEvent(t *testing.T) {
 	c.eventSubscriber = &fakeSubscriber{
 		events: []*Event{
 			{
-				Type: RequestState,
+				Type: RequestStateEvent,
 				Data: map[string]any{},
 			},
 		},

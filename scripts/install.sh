@@ -65,7 +65,11 @@ elif [ "$1" == "deploy_fast" ]; then
   done
   wait
   echo "Deployment to all nodes completed."
-
+elif [ "$1" == "restart_all" ]; then
+  IPS=$(sed -n '/nodes:/,$p' config.yml | grep -oE '[0-9]{1,3}(\.[0-9]{1,3}){3}')
+  for ip in $IPS; do
+    ssh root@$ip "systemctl restart keeper" &
+  done
 elif [ "$1" == "test" ]; then
    go test -count=1 "${SCRIPT_DIR}/../internal/cluster/..."
 else 

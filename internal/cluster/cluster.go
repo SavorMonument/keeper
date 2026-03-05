@@ -46,11 +46,28 @@ func NewClusterFromConfig(config *config.Config) *Cluster {
 	nodes := make([]*Node, len(config.Nodes))
 	for idx, nodeConfig := range config.Nodes {
 		nodes[idx] = &Node{
-			ID:           idx,
-			Hostname:     nodeConfig.Name,
-			IP:           nodeConfig.IP,
-			VipInterface: nodeConfig.VIPInterface,
+			ID:                  idx,
+			Hostname:            nodeConfig.Name,
+			IP:                  nodeConfig.IP,
+			VipInterface:        nodeConfig.VIPInterface,
+			Role:                RoleSecondary,
+			HearthbeatThreshold: time.Duration(config.Cluster.HearthbeatIntervalSec) * time.Second * 3,
 		}
+	}
+
+	// Sanity checks
+	if len(nodes) < 2 {
+		panic("At least 2 nodes are required to form a cluster")
+	} else if config.Cluster.StoragePath == "" {
+		panic("Storage path is required for cluster state")
+	} else if config.GatewayURI == "" {
+		panic("Gateway URI is required for health checks")
+	} else if config.Cluster.IP == "" {
+		panic("Cluster VIP IP is required")
+	} else if config.Cluster.ZMQStartPort == 0 {
+		panic("Cluster ZMQ start port is required")
+	} else if config.Cluster.HearthbeatIntervalSec <= 0 {
+		panic("Cluster heartbeat interval must be greater than 0")
 	}
 
 	return &Cluster{
@@ -63,7 +80,7 @@ func NewClusterFromConfig(config *config.Config) *Cluster {
 		heartbeatInterval: time.Duration(config.Cluster.HearthbeatIntervalSec) * time.Second,
 		gatewayURI:        config.GatewayURI,
 		vip:               config.Cluster.IP,
-		zmqStarPort:       config.ZMQStartPort,
+		zmqStarPort:       config.Cluster.ZMQStartPort,
 		vipManager:        &realVIPManager{},
 		gatewayChecker:    health.CheckTCPConn,
 		interfaceAddrs:    net.InterfaceAddrs,
@@ -170,8 +187,17 @@ func (c *Cluster) Start(ctx context.Context) error {
 	}
 	clusterEventCh := c.eventSubscriber.subscribe(ctx)
 
+	// Request the current state from the other nodes in the beggining
+	go func() {
+		time.Sleep(1500 * time.Millisecond)
+		c.sendRequestStates(outgoingEventCh)
+	}()
+	nodeCheckTicker := time.NewTicker(5 * time.Second)
+
 	nodeCheck := false
 	for {
+		c.nodes[c.thisNode].LastHeartbeat = time.Now().Unix()
+
 		select {
 		case <-ctx.Done():
 			if ctx.Err() != nil {
@@ -185,28 +211,37 @@ func (c *Cluster) Start(ctx context.Context) error {
 			c.checkIfThisNodeNeedsAStateChange(outgoingEventCh)
 		case event := <-clusterEventCh:
 			switch event.Type {
-			case NodeState:
+			case NodeStateEvent:
 				idNum, _ := event.Data["id"].(json.Number).Int64()
 				id := int(idNum)
 				c.nodes[id].GatewayHealthy = event.Data["gatewayHealthy"].(bool)
 				roleNum, _ := event.Data["role"].(json.Number).Int64()
 				c.nodes[id].Role = Role(roleNum)
+				c.nodes[id].LastHeartbeat = time.Now().Unix()
 				// In case of buffered events(after a transition), we want to do a node check only after we have all the latest states
 				// Sets the nodeCheck flag to trigger a node check after we have processed all buffered events
 				nodeCheck = true
-			case Heartbeat:
+				slog.Debug("Received node state",
+					"node", c.nodes[id].Hostname,
+					"node_id", id,
+					"gatewayHealthy", c.nodes[id].GatewayHealthy,
+					"role", c.nodes[id].Role.String(),
+				)
+			case HeartbeatEvent:
 				idNum, _ := event.Data["id"].(json.Number).Int64()
 				id := int(idNum)
 				tsNum, _ := event.Data["timestamp"].(json.Number).Int64()
 				c.nodes[id].LastHeartbeat = tsNum
-				slog.Debug("Received heartbeat", "node", c.nodes[id].Hostname, "node_id", id, "timestamp", tsNum)
-			case RequestState:
+				// slog.Debug("Received heartbeat", "node", c.nodes[id].Hostname, "node_id", id, "timestamp", tsNum)
+			case RequestStateEvent:
 				c.sendState(outgoingEventCh)
 			}
-			if len(clusterEventCh) == 0 && nodeCheck {
-				c.checkIfThisNodeNeedsAStateChange(outgoingEventCh)
-				nodeCheck = false
-			}
+		case <-nodeCheckTicker.C:
+			nodeCheck = true
+		}
+		if len(clusterEventCh) == 0 && nodeCheck {
+			c.checkIfThisNodeNeedsAStateChange(outgoingEventCh)
+			nodeCheck = false
 		}
 		if c.debug {
 			c.DumpClusterToDisk("./cluster_state.json")
@@ -214,52 +249,87 @@ func (c *Cluster) Start(ctx context.Context) error {
 	}
 }
 
+func (c *Cluster) stopServices(
+	outgoingEventCh chan<- *Event,
+) {
+	thisNode := c.nodes[c.thisNode]
+	slog.Warn("This node is unhealthy, triggering failover", "node_id", thisNode.ID)
+
+	// _ = c.serviceManager.StopServices()
+	err := c.vipManager.DelVIP(thisNode.VipInterface, c.vip)
+	if err != nil {
+		slog.Error("Failed to remove VIP", "error", err)
+	}
+	// releaseVIP()
+	// detachDrbd()
+	// demoteToSecondary()
+	c.nodes[c.thisNode].Role = RoleSecondary
+	c.sendState(outgoingEventCh)
+}
+
+func (c *Cluster) startServices(
+	outgoingEventCh chan<- *Event,
+) {
+	thisNode := c.nodes[c.thisNode]
+	slog.Info("This node is now healthy and was secondary, promoting", "node_id", thisNode)
+	c.nodes[c.thisNode].Role = RolePrimary
+	c.sendState(outgoingEventCh)
+	err := c.vipManager.AddVIP(thisNode.VipInterface, c.vip)
+	if err != nil {
+		slog.Error("Failed to add VIP", "error", err)
+	}
+
+	// if thisNode.ShouldPromote() {
+	// 	promoteToPrimary()
+	// 	broadcastStateChange()
+	// 	attachDrbd()
+	// 	attachVIP()
+	// 	startServices()
+	// }
+}
+
 func (c *Cluster) checkIfThisNodeNeedsAStateChange(
 	outgoingEventCh chan<- *Event,
 ) {
+	c.demoteUnreachableToUnknown()
+
 	if !c.quorumCheck() {
 		c.state = StateUnhealthy
 	} else {
 		c.state = StateHealthy
 	}
 
-	thisNode := c.nodes[c.thisNode]
-	// slog.Info("Triggering state change for this node", "node_id", thisNode.id, "new_gateway_state", thisNode.gatewayState)
+	slog.Debug("Checking for state change", "should_demote", c.shouldDemote(), "should_promote", c.shouldPromote())
+
 	if c.shouldDemote() {
-
-		slog.Warn("This node is unhealthy, triggering failover", "node_id", thisNode.ID)
-
-		// _ = c.serviceManager.StopServices()
-		err := c.vipManager.DelVIP(thisNode.VipInterface, c.vip)
-		if err != nil {
-			slog.Error("Failed to remove VIP", "error", err)
-		}
-		// releaseVIP()
-		// detachDrbd()
-		// demoteToSecondary()
-		c.nodes[c.thisNode].Role = RoleSecondary
-		c.sendState(outgoingEventCh)
+		c.stopServices(outgoingEventCh)
 	} else if c.shouldPromote() {
-		slog.Info("This node is now healthy and was secondary, promoting", "node_id", thisNode)
-		c.nodes[c.thisNode].Role = RolePrimary
-		c.sendState(outgoingEventCh)
-		err := c.vipManager.AddVIP(thisNode.VipInterface, c.vip)
-		if err != nil {
-			slog.Error("Failed to add VIP", "error", err)
-		}
-
-		// if thisNode.ShouldPromote() {
-		// 	promoteToPrimary()
-		// 	broadcastStateChange()
-		// 	attachDrbd()
-		// 	attachVIP()
-		// 	startServices()
-		// }
+		c.startServices(outgoingEventCh)
 	}
 }
 
 func (c *Cluster) shouldDemote() bool {
-	return c.nodes[c.thisNode].Role == RolePrimary && (c.state != StateHealthy || !c.nodes[c.thisNode].isHealthy())
+	if c.nodes[c.thisNode].Role != RolePrimary {
+		return false
+	}
+
+	// If cluster is unhealthy or this node is unhealthy
+	if c.state != StateHealthy || !c.nodes[c.thisNode].isHealthy() {
+		return true
+	}
+
+	// If a secondary node with a higher priority is healthy
+	for idx, node := range c.nodes {
+		if idx == c.thisNode {
+			break
+		}
+
+		if node.Role == RoleSecondary && node.isHealthy() {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (c *Cluster) shouldPromote() bool {
@@ -274,14 +344,14 @@ func (c *Cluster) shouldPromote() bool {
 	}
 	// If any other node is primary, we do not promote
 	for _, node := range c.nodes {
-		if node.Role == RolePrimary {
+		if node.Role == RolePrimary && node.isHealthy() {
 			return false
 		}
 	}
 
 	// If we find a node that is healthy and has higher priority, we do not promote
 	for idx, node := range c.nodes {
-		if node.isHealthy() && node.isReachable(c.heartbeatInterval) && idx != c.thisNode {
+		if node.isHealthy() && idx != c.thisNode {
 			return false
 		}
 		if idx == c.thisNode {
@@ -294,7 +364,7 @@ func (c *Cluster) shouldPromote() bool {
 
 func (c *Cluster) sendState(outgoingEventCh chan<- *Event) {
 	stateEvent := &Event{
-		Type: NodeState,
+		Type: NodeStateEvent,
 		Data: map[string]any{
 			"id":             c.thisNode,
 			"gatewayHealthy": c.nodes[c.thisNode].GatewayHealthy,
@@ -302,6 +372,13 @@ func (c *Cluster) sendState(outgoingEventCh chan<- *Event) {
 		},
 	}
 	outgoingEventCh <- stateEvent
+}
+
+func (c *Cluster) sendRequestStates(outgoingEventCh chan<- *Event) {
+	requestStateEvent := &Event{
+		Type: RequestStateEvent,
+	}
+	outgoingEventCh <- requestStateEvent
 }
 
 func (c *Cluster) gatewayCheck(
@@ -337,7 +414,6 @@ func (c *Cluster) gatewayCheck(
 			}
 
 		case <-ticker.C:
-			slog.Debug("Performing gateway check")
 			go func() {
 				gatewayStateCh <- c.gatewayChecker(c.gatewayURI, 5*time.Second)
 			}()
@@ -352,7 +428,7 @@ func (c *Cluster) quorumCheck() bool {
 	}
 
 	healthyCount := mslice.CountF(c.nodes, func(node *Node) bool {
-		return node.isHealthy() && node.isReachable(c.heartbeatInterval)
+		return node.isHealthy()
 	})
 
 	if healthyCount >= quorum {
@@ -361,4 +437,12 @@ func (c *Cluster) quorumCheck() bool {
 	}
 	slog.Warn("Quorum check failed", "healthy_count", healthyCount, "quorum", quorum)
 	return false
+}
+
+func (c *Cluster) demoteUnreachableToUnknown() {
+	for _, node := range c.nodes {
+		if !node.isReachable() {
+			node.Role = RoleUnknown
+		}
+	}
 }

@@ -50,6 +50,7 @@ func (p *ZMQPublisher) Start(
 				_ = p.socket.Close()
 				return
 			case event := <-outgoing:
+				slog.Debug("Publishing event", "type", event.Type.String(), "data", event.Data)
 				p.sendEvent(event)
 			case <-heartbeatTicker.C:
 				p.sendHeartbeat(nodeID)
@@ -71,7 +72,7 @@ func (p *ZMQPublisher) sendEvent(event *Event) {
 
 func (p *ZMQPublisher) sendHeartbeat(nodeID int) {
 	heartbeatEvent := Event{
-		Type: Heartbeat,
+		Type: HeartbeatEvent,
 		Data: map[string]any{
 			"id":        nodeID,
 			"timestamp": time.Now().Unix(),
@@ -112,7 +113,7 @@ func NewZMQSubscriber(
 
 	// Configure reconnection backoff (e.g., start at 100ms, max 10s)
 	_ = subscriber.SetReconnectIvl(100 * time.Millisecond)
-	_ = subscriber.SetReconnectIvlMax(5 * time.Second)
+	_ = subscriber.SetReconnectIvlMax(1 * time.Second)
 	_ = subscriber.SetTcpKeepalive(1)
 	_ = subscriber.SetTcpKeepaliveIdle(30)
 
@@ -120,6 +121,7 @@ func NewZMQSubscriber(
 		if idx == thisNode {
 			continue
 		}
+		slog.Debug("Connecting to node", "node_id", node.ID, "ip", node.IP)
 
 		addr := fmt.Sprintf("tcp://%s:%d", node.IP, zmqStarPort+idx)
 		if err := subscriber.Connect(addr); err != nil {
@@ -169,6 +171,7 @@ func (z *ZMQSubscriber) subscribe(
 							continue
 						}
 
+						slog.Debug("Received event", "type", event.Type.String(), "data", event.Data)
 						select {
 						case incoming <- &event:
 						case <-ctx.Done():
