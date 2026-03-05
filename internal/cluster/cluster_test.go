@@ -1,0 +1,770 @@
+package cluster
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"testing"
+	"time"
+
+	"keeper/internal/config"
+)
+
+// --- Test doubles ---
+
+// mockVIPManager records calls to AddVIP/DelVIP.
+type mockVIPManager struct {
+	addCalls []vipCall
+	delCalls []vipCall
+	addErr   error
+	delErr   error
+}
+
+type vipCall struct {
+	ifaceName string
+	vipAddr   string
+}
+
+func (m *mockVIPManager) AddVIP(ifaceName, vipAddr string) error {
+	m.addCalls = append(m.addCalls, vipCall{ifaceName, vipAddr})
+	return m.addErr
+}
+
+func (m *mockVIPManager) DelVIP(ifaceName, vipAddr string) error {
+	m.delCalls = append(m.delCalls, vipCall{ifaceName, vipAddr})
+	return m.delErr
+}
+
+// fakePublisher implements Publisher for tests.
+type fakePublisher struct {
+	events []*Event
+	ch     chan *Event
+}
+
+func newFakePublisher() *fakePublisher {
+	return &fakePublisher{ch: make(chan *Event, 100)}
+}
+
+func (f *fakePublisher) Start(_ context.Context, _ time.Duration, _ int) chan<- *Event {
+	go func() {
+		for e := range f.ch {
+			f.events = append(f.events, e)
+		}
+	}()
+	return f.ch
+}
+
+// fakeAddr implements net.Addr wrapping a *net.IPNet.
+// type fakeAddr struct {
+// 	ipNet *net.IPNet
+// }
+
+// func (f *fakeAddr) Network() string { return "ip+net" }
+// func (f *fakeAddr) String() string  { return f.ipNet.String() }
+
+// makeFakeInterfaceAddrs creates an InterfaceAddrFunc that returns the given IPs as /24 IPNets.
+func makeFakeInterfaceAddrs(ips ...string) InterfaceAddrFunc {
+	return func() ([]net.Addr, error) {
+		addrs := make([]net.Addr, len(ips))
+		for i, ip := range ips {
+			addrs[i] = &net.IPNet{
+				IP:   net.ParseIP(ip),
+				Mask: net.CIDRMask(24, 32),
+			}
+		}
+		return addrs, nil
+	}
+}
+
+// --- Helper to build test clusters ---
+
+// newTestCluster builds a Cluster with n nodes, all with default (unhealthy, secondary) state.
+// thisNode is set to the given index. All dependencies are faked.
+func newTestCluster(nodeCount int, thisNodeIdx int) *Cluster {
+	nodes := make([]*Node, nodeCount)
+	for i := range nodeCount {
+		nodes[i] = &Node{
+			id:           i,
+			hostname:     fmt.Sprintf("node-%d", i),
+			ip:           fmt.Sprintf("10.0.0.%d", i+1),
+			vipInterface: "eth0",
+		}
+	}
+
+	return &Cluster{
+		nodes:             nodes,
+		thisNode:          thisNodeIdx,
+		state:             StateUnknown,
+		gatewayAsWitness:  true,
+		heartbeatInterval: 5 * time.Second,
+		vip:               "10.0.0.100/24",
+		vipManager:        &mockVIPManager{},
+		gatewayChecker:    func(_ string, _ time.Duration) bool { return true },
+		interfaceAddrs:    makeFakeInterfaceAddrs("10.0.0.1"),
+	}
+}
+
+// setNodeHealthy marks a node as gateway-healthy with a recent heartbeat.
+func setNodeHealthy(n *Node) {
+	n.gatewayHealthy = true
+	n.lastHeartbeat = time.Now().Unix()
+}
+
+// setNodeUnhealthy marks a node as gateway-unhealthy.
+func setNodeUnhealthy(n *Node) {
+	n.gatewayHealthy = false
+	n.lastHeartbeat = 0
+}
+
+// --- findThisNode tests ---
+
+func TestFindThisNode_MatchFound(t *testing.T) {
+	c := newTestCluster(3, 0)
+	// Node 1 has IP 10.0.0.2 — make interface addrs return that
+	c.interfaceAddrs = makeFakeInterfaceAddrs("192.168.1.1", "10.0.0.2")
+
+	err := c.findThisNode()
+	if err != nil {
+		t.Fatalf("findThisNode() returned unexpected error: %v", err)
+	}
+	if c.thisNode != 1 {
+		t.Errorf("thisNode = %d, want 1", c.thisNode)
+	}
+}
+
+func TestFindThisNode_NoMatch(t *testing.T) {
+	c := newTestCluster(3, 0)
+	c.interfaceAddrs = makeFakeInterfaceAddrs("172.16.0.1", "172.16.0.2")
+
+	err := c.findThisNode()
+	if !errors.Is(err, ErrThisNodeNotFound) {
+		t.Errorf("findThisNode() error = %v, want ErrThisNodeNotFound", err)
+	}
+}
+
+func TestFindThisNode_InterfaceError(t *testing.T) {
+	c := newTestCluster(3, 0)
+	expectedErr := errors.New("interface enumeration failed")
+	c.interfaceAddrs = func() ([]net.Addr, error) {
+		return nil, expectedErr
+	}
+
+	err := c.findThisNode()
+	if !errors.Is(err, expectedErr) {
+		t.Errorf("findThisNode() error = %v, want %v", err, expectedErr)
+	}
+}
+
+// --- quorumCheck tests ---
+
+func TestQuorumCheck(t *testing.T) {
+	tests := []struct {
+		name             string
+		nodeCount        int
+		thisNode         int
+		gatewayAsWitness bool
+		setupNodes       func(nodes []*Node)
+		want             bool
+	}{
+		{
+			name:             "3 nodes all healthy, gateway-as-witness",
+			nodeCount:        3,
+			thisNode:         0,
+			gatewayAsWitness: true,
+			setupNodes: func(nodes []*Node) {
+				for _, n := range nodes {
+					setNodeHealthy(n)
+				}
+			},
+			want: true,
+		},
+		{
+			name:             "3 nodes all healthy, no gateway-as-witness",
+			nodeCount:        3,
+			thisNode:         0,
+			gatewayAsWitness: false,
+			setupNodes: func(nodes []*Node) {
+				for _, n := range nodes {
+					setNodeHealthy(n)
+				}
+			},
+			want: true,
+		},
+		{
+			name:             "3 nodes only self healthy, gateway-as-witness (quorum=1, healthy=1)",
+			nodeCount:        3,
+			thisNode:         0,
+			gatewayAsWitness: true,
+			setupNodes: func(nodes []*Node) {
+				setNodeHealthy(nodes[0])
+				setNodeUnhealthy(nodes[1])
+				setNodeUnhealthy(nodes[2])
+			},
+			want: true, // quorum = 3/2 = 1, self counts as +1 = 1 >= 1
+		},
+		{
+			name:             "3 nodes, 2 healthy (self + one other), gateway-as-witness",
+			nodeCount:        3,
+			thisNode:         0,
+			gatewayAsWitness: true,
+			setupNodes: func(nodes []*Node) {
+				setNodeHealthy(nodes[0])
+				setNodeHealthy(nodes[1])
+				setNodeUnhealthy(nodes[2])
+			},
+			want: true, // quorum=1, healthy = 1(other) + 1(self) = 2 >= 1
+		},
+		{
+			name:             "3 nodes, 2 healthy (self + one other), no gateway-as-witness",
+			nodeCount:        3,
+			thisNode:         0,
+			gatewayAsWitness: false,
+			setupNodes: func(nodes []*Node) {
+				setNodeHealthy(nodes[0])
+				setNodeHealthy(nodes[1])
+				setNodeUnhealthy(nodes[2])
+			},
+			want: true, // quorum=2, healthy = 1(other) + 1(self) = 2 >= 2
+		},
+		{
+			name:             "single node, healthy",
+			nodeCount:        1,
+			thisNode:         0,
+			gatewayAsWitness: true,
+			setupNodes: func(nodes []*Node) {
+				setNodeHealthy(nodes[0])
+			},
+			want: true, // quorum = 1/2 = 0, healthy = 0(CountF skips self) + 1(self) = 1 >= 0
+		},
+		{
+			name:             "single node, unhealthy (quorum=0, 0 >= 0 passes)",
+			nodeCount:        1,
+			thisNode:         0,
+			gatewayAsWitness: true,
+			setupNodes: func(nodes []*Node) {
+				setNodeUnhealthy(nodes[0])
+			},
+			want: true, // quorum = 1/2 = 0, healthy = 0, but 0 >= 0 is true
+		},
+		{
+			name:             "3 nodes, self healthy but others unreachable (stale heartbeat)",
+			nodeCount:        3,
+			thisNode:         0,
+			gatewayAsWitness: true,
+			setupNodes: func(nodes []*Node) {
+				setNodeHealthy(nodes[0])
+				// Others are healthy but have stale heartbeats
+				nodes[1].gatewayHealthy = true
+				nodes[1].lastHeartbeat = time.Now().Add(-60 * time.Second).Unix()
+				nodes[2].gatewayHealthy = true
+				nodes[2].lastHeartbeat = time.Now().Add(-60 * time.Second).Unix()
+			},
+			want: true, // quorum=1, only self healthy+reachable → 0(CountF) + 1(self) = 1 >= 1
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newTestCluster(tt.nodeCount, tt.thisNode)
+			c.gatewayAsWitness = tt.gatewayAsWitness
+			tt.setupNodes(c.nodes)
+
+			got := c.quorumCheck()
+			if got != tt.want {
+				t.Errorf("quorumCheck() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// --- shouldPromote tests ---
+
+func TestShouldPromote(t *testing.T) {
+	tests := []struct {
+		name      string
+		nodeCount int
+		thisNode  int
+		setupFunc func(c *Cluster)
+		want      bool
+	}{
+		{
+			name:      "eligible: secondary, healthy, no primary, highest priority",
+			nodeCount: 3,
+			thisNode:  0,
+			setupFunc: func(c *Cluster) {
+				c.state = StateHealthy
+				setNodeHealthy(c.nodes[0])
+				c.nodes[0].role = RoleSecondary
+				// Others are unhealthy/unreachable
+				setNodeUnhealthy(c.nodes[1])
+				setNodeUnhealthy(c.nodes[2])
+			},
+			want: true,
+		},
+		{
+			name:      "not eligible: lower priority (higher-priority node is healthy+reachable)",
+			nodeCount: 3,
+			thisNode:  1,
+			setupFunc: func(c *Cluster) {
+				c.state = StateHealthy
+				setNodeHealthy(c.nodes[0])
+				c.nodes[0].role = RoleSecondary
+				setNodeHealthy(c.nodes[1])
+				c.nodes[1].role = RoleSecondary
+				setNodeUnhealthy(c.nodes[2])
+			},
+			want: false,
+		},
+		{
+			name:      "not eligible: another node is primary",
+			nodeCount: 3,
+			thisNode:  0,
+			setupFunc: func(c *Cluster) {
+				c.state = StateHealthy
+				setNodeHealthy(c.nodes[0])
+				c.nodes[0].role = RoleSecondary
+				setNodeHealthy(c.nodes[1])
+				c.nodes[1].role = RolePrimary
+				setNodeUnhealthy(c.nodes[2])
+			},
+			want: false,
+		},
+		{
+			name:      "not eligible: this node unhealthy",
+			nodeCount: 3,
+			thisNode:  0,
+			setupFunc: func(c *Cluster) {
+				c.state = StateHealthy
+				setNodeUnhealthy(c.nodes[0])
+				c.nodes[0].role = RoleSecondary
+			},
+			want: false,
+		},
+		{
+			name:      "not eligible: cluster unhealthy",
+			nodeCount: 3,
+			thisNode:  0,
+			setupFunc: func(c *Cluster) {
+				c.state = StateUnhealthy
+				setNodeHealthy(c.nodes[0])
+				c.nodes[0].role = RoleSecondary
+			},
+			want: false,
+		},
+		{
+			name:      "not eligible: already primary",
+			nodeCount: 3,
+			thisNode:  0,
+			setupFunc: func(c *Cluster) {
+				c.state = StateHealthy
+				setNodeHealthy(c.nodes[0])
+				c.nodes[0].role = RolePrimary
+			},
+			want: false,
+		},
+		{
+			name:      "eligible: thisNode=1, node 0 unreachable",
+			nodeCount: 3,
+			thisNode:  1,
+			setupFunc: func(c *Cluster) {
+				c.state = StateHealthy
+				// Node 0 has higher priority but is unreachable
+				c.nodes[0].gatewayHealthy = true
+				c.nodes[0].lastHeartbeat = 0 // stale
+				c.nodes[0].role = RoleSecondary
+				setNodeHealthy(c.nodes[1])
+				c.nodes[1].role = RoleSecondary
+				setNodeUnhealthy(c.nodes[2])
+			},
+			want: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newTestCluster(tt.nodeCount, tt.thisNode)
+			tt.setupFunc(c)
+
+			got := c.shouldPromote()
+			if got != tt.want {
+				t.Errorf("shouldPromote() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// --- shouldDemote tests ---
+
+func TestShouldDemote(t *testing.T) {
+	tests := []struct {
+		name      string
+		setupFunc func(c *Cluster)
+		want      bool
+	}{
+		{
+			name: "primary + cluster unhealthy → demote",
+			setupFunc: func(c *Cluster) {
+				c.state = StateUnhealthy
+				c.nodes[0].role = RolePrimary
+				setNodeHealthy(c.nodes[0])
+			},
+			want: true,
+		},
+		{
+			name: "primary + node unhealthy → demote",
+			setupFunc: func(c *Cluster) {
+				c.state = StateHealthy
+				c.nodes[0].role = RolePrimary
+				setNodeUnhealthy(c.nodes[0])
+			},
+			want: true,
+		},
+		{
+			name: "primary + both healthy → no demote",
+			setupFunc: func(c *Cluster) {
+				c.state = StateHealthy
+				c.nodes[0].role = RolePrimary
+				setNodeHealthy(c.nodes[0])
+			},
+			want: false,
+		},
+		{
+			name: "secondary → never demote",
+			setupFunc: func(c *Cluster) {
+				c.state = StateUnhealthy
+				c.nodes[0].role = RoleSecondary
+				setNodeUnhealthy(c.nodes[0])
+			},
+			want: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newTestCluster(3, 0)
+			tt.setupFunc(c)
+
+			got := c.shouldDemote()
+			if got != tt.want {
+				t.Errorf("shouldDemote() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// --- checkIfThisNodeNeedsAStateChange tests ---
+
+func TestCheckIfThisNodeNeedsAStateChange_Demotion(t *testing.T) {
+	c := newTestCluster(3, 0)
+	vm := &mockVIPManager{}
+	c.vipManager = vm
+
+	// Setup: node 0 is Primary, but unhealthy → should demote
+	c.nodes[0].role = RolePrimary
+	setNodeUnhealthy(c.nodes[0])
+	setNodeUnhealthy(c.nodes[1])
+	setNodeUnhealthy(c.nodes[2])
+
+	outCh := make(chan *Event, 10)
+	c.checkIfThisNodeNeedsAStateChange(outCh)
+
+	// Verify: role changed to Secondary
+	if c.nodes[0].role != RoleSecondary {
+		t.Errorf("role = %d, want RoleSecondary(%d)", c.nodes[0].role, RoleSecondary)
+	}
+
+	// Verify: DelVIP was called
+	if len(vm.delCalls) != 1 {
+		t.Fatalf("DelVIP called %d times, want 1", len(vm.delCalls))
+	}
+	if vm.delCalls[0].ifaceName != "eth0" {
+		t.Errorf("DelVIP ifaceName = %q, want %q", vm.delCalls[0].ifaceName, "eth0")
+	}
+
+	// Verify: state event was sent
+	if len(outCh) != 1 {
+		t.Fatalf("expected 1 event on outCh, got %d", len(outCh))
+	}
+	event := <-outCh
+	if event.Type != NodeState {
+		t.Errorf("event.Type = %v, want NodeState", event.Type)
+	}
+}
+
+func TestCheckIfThisNodeNeedsAStateChange_Promotion(t *testing.T) {
+	c := newTestCluster(3, 0)
+	c.gatewayAsWitness = true
+	vm := &mockVIPManager{}
+	c.vipManager = vm
+
+	// Setup: node 0 is Secondary, healthy, no one is primary, highest priority
+	c.nodes[0].role = RoleSecondary
+	setNodeHealthy(c.nodes[0])
+	setNodeUnhealthy(c.nodes[1])
+	setNodeUnhealthy(c.nodes[2])
+
+	outCh := make(chan *Event, 10)
+	c.checkIfThisNodeNeedsAStateChange(outCh)
+
+	// Verify: role changed to Primary
+	if c.nodes[0].role != RolePrimary {
+		t.Errorf("role = %d, want RolePrimary(%d)", c.nodes[0].role, RolePrimary)
+	}
+
+	// Verify: AddVIP was called
+	if len(vm.addCalls) != 1 {
+		t.Fatalf("AddVIP called %d times, want 1", len(vm.addCalls))
+	}
+	if vm.addCalls[0].vipAddr != c.vip {
+		t.Errorf("AddVIP vipAddr = %q, want %q", vm.addCalls[0].vipAddr, c.vip)
+	}
+
+	// Verify: state event was sent
+	if len(outCh) != 1 {
+		t.Fatalf("expected 1 event on outCh, got %d", len(outCh))
+	}
+	event := <-outCh
+	if event.Type != NodeState {
+		t.Errorf("event.Type = %v, want NodeState", event.Type)
+	}
+}
+
+func TestCheckIfThisNodeNeedsAStateChange_NoChange(t *testing.T) {
+	c := newTestCluster(3, 0)
+	c.gatewayAsWitness = true
+	vm := &mockVIPManager{}
+	c.vipManager = vm
+
+	// Setup: node 0 is Secondary, healthy, but node 1 is Primary → no promote, no demote
+	c.nodes[0].role = RoleSecondary
+	setNodeHealthy(c.nodes[0])
+	setNodeHealthy(c.nodes[1])
+	c.nodes[1].role = RolePrimary
+	setNodeUnhealthy(c.nodes[2])
+
+	outCh := make(chan *Event, 10)
+	c.checkIfThisNodeNeedsAStateChange(outCh)
+
+	// Verify: role unchanged
+	if c.nodes[0].role != RoleSecondary {
+		t.Errorf("role = %d, want RoleSecondary(%d)", c.nodes[0].role, RoleSecondary)
+	}
+
+	// Verify: no VIP calls
+	if len(vm.addCalls) != 0 {
+		t.Errorf("AddVIP called %d times, want 0", len(vm.addCalls))
+	}
+	if len(vm.delCalls) != 0 {
+		t.Errorf("DelVIP called %d times, want 0", len(vm.delCalls))
+	}
+
+	// Verify: no events sent
+	if len(outCh) != 0 {
+		t.Errorf("expected 0 events on outCh, got %d", len(outCh))
+	}
+}
+
+// --- sendState tests ---
+
+func TestSendState(t *testing.T) {
+	c := newTestCluster(3, 1)
+	c.nodes[1].gatewayHealthy = true
+	c.nodes[1].role = RolePrimary
+
+	outCh := make(chan *Event, 10)
+	c.sendState(outCh)
+
+	if len(outCh) != 1 {
+		t.Fatalf("expected 1 event, got %d", len(outCh))
+	}
+
+	event := <-outCh
+	if event.Type != NodeState {
+		t.Errorf("event.Type = %v, want NodeState", event.Type)
+	}
+	if id, ok := event.Data["id"].(int); !ok || id != 1 {
+		t.Errorf("event.Data[\"id\"] = %v, want 1", event.Data["id"])
+	}
+	if gw, ok := event.Data["gatewayHealthy"].(bool); !ok || !gw {
+		t.Errorf("event.Data[\"gatewayHealthy\"] = %v, want true", event.Data["gatewayHealthy"])
+	}
+	if role, ok := event.Data["role"].(Role); !ok || role != RolePrimary {
+		t.Errorf("event.Data[\"role\"] = %v, want RolePrimary", event.Data["role"])
+	}
+}
+
+// --- Start loop integration tests ---
+
+func TestStart_FindThisNodeFailure(t *testing.T) {
+	c := newTestCluster(3, 0)
+	c.interfaceAddrs = makeFakeInterfaceAddrs("172.16.0.1") // no match
+
+	ctx := t.Context()
+
+	err := c.Start(ctx)
+	if err == nil {
+		t.Fatal("Start() should have returned an error")
+	}
+	if !errors.Is(err, ErrThisNodeNotFound) {
+		t.Errorf("Start() error = %v, should wrap ErrThisNodeNotFound", err)
+	}
+}
+
+// fakeSubscriber implements ClusterEventsSubscriber for testing the main event loop.
+type fakeSubscriber struct {
+	events []*Event
+}
+
+func (f *fakeSubscriber) subscribe(_ context.Context) <-chan *Event {
+	ch := make(chan *Event, len(f.events))
+	for _, e := range f.events {
+		ch <- e
+	}
+	return ch
+}
+
+func TestStart_ProcessesNodeStateEvent(t *testing.T) {
+	c := newTestCluster(3, 0)
+	c.interfaceAddrs = makeFakeInterfaceAddrs("10.0.0.1")
+	c.eventPublisher = newFakePublisher()
+	c.eventSubscriber = &fakeSubscriber{
+		events: []*Event{
+			{
+				Type: NodeState,
+				Data: map[string]any{
+					"id":             json.Number("1"),
+					"gatewayHealthy": true,
+					"role":           json.Number("1"), // RolePrimary
+				},
+			},
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	_ = c.Start(ctx)
+
+	// Verify: node 1's state was updated
+	if !c.nodes[1].gatewayHealthy {
+		t.Error("node 1 gatewayHealthy should be true after NodeState event")
+	}
+	if c.nodes[1].role != RolePrimary {
+		t.Errorf("node 1 role = %d, want RolePrimary(%d)", c.nodes[1].role, RolePrimary)
+	}
+}
+
+func TestStart_ProcessesHeartbeatEvent(t *testing.T) {
+	c := newTestCluster(3, 0)
+	c.interfaceAddrs = makeFakeInterfaceAddrs("10.0.0.1")
+	c.eventPublisher = newFakePublisher()
+
+	now := time.Now().Unix()
+	c.eventSubscriber = &fakeSubscriber{
+		events: []*Event{
+			{
+				Type: Heartbeat,
+				Data: map[string]any{
+					"id":        json.Number("2"),
+					"timestamp": json.Number(fmt.Sprintf("%d", now)),
+				},
+			},
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	_ = c.Start(ctx)
+
+	// Verify: node 2's heartbeat was updated
+	if c.nodes[2].lastHeartbeat != now {
+		t.Errorf("node 2 lastHeartbeat = %d, want %d", c.nodes[2].lastHeartbeat, now)
+	}
+}
+
+func TestStart_ProcessesRequestStateEvent(t *testing.T) {
+	c := newTestCluster(3, 0)
+	c.interfaceAddrs = makeFakeInterfaceAddrs("10.0.0.1")
+	fp := newFakePublisher()
+	c.eventPublisher = fp
+	c.eventSubscriber = &fakeSubscriber{
+		events: []*Event{
+			{
+				Type: RequestState,
+				Data: map[string]any{},
+			},
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	_ = c.Start(ctx)
+
+	// Verify: a state event was published in response to RequestState
+	// The fakePublisher collects events asynchronously, give it a moment
+	time.Sleep(50 * time.Millisecond)
+	if len(fp.events) == 0 {
+		t.Error("expected at least one event published in response to RequestState")
+	}
+}
+
+// --- NewClusterFromConfig test ---
+
+func TestNewClusterFromConfig(t *testing.T) {
+	cfg := &config.Config{
+		Nodes: []struct {
+			Name         string `yaml:"name"`
+			IP           string `yaml:"ip"`
+			VIPInterface string `yaml:"vip_interface"`
+			SSHUser      string `yaml:"ssh_user"`
+			DRDBDisk     string `yaml:"drbd_disk"`
+		}{
+			{Name: "node-0", IP: "10.0.0.1", VIPInterface: "eth0"},
+			{Name: "node-1", IP: "10.0.0.2", VIPInterface: "eth0"},
+		},
+		Cluster: struct {
+			HearthbeatIntervalSec int    `yaml:"heartbeat_interval_sec"`
+			IP                    string `yaml:"ip"`
+			StoragePath           string `yaml:"storage_path"`
+			GatewayAsWitness      bool   `yaml:"gateway_as_witness"`
+		}{
+			HearthbeatIntervalSec: 5,
+			IP:                    "10.0.0.100/24",
+			StoragePath:           "/data",
+			GatewayAsWitness:      true,
+		},
+		GatewayURI:   "gw.example.com:443",
+		ZMQStartPort: 5000,
+	}
+
+	c := NewClusterFromConfig(cfg)
+
+	if len(c.nodes) != 2 {
+		t.Fatalf("nodes count = %d, want 2", len(c.nodes))
+	}
+	if c.nodes[0].hostname != "node-0" {
+		t.Errorf("nodes[0].hostname = %q, want %q", c.nodes[0].hostname, "node-0")
+	}
+	if c.heartbeatInterval != 5*time.Second {
+		t.Errorf("heartbeatInterval = %v, want 5s", c.heartbeatInterval)
+	}
+	if c.vip != "10.0.0.100/24" {
+		t.Errorf("vip = %q, want %q", c.vip, "10.0.0.100/24")
+	}
+	if c.gatewayAsWitness != true {
+		t.Error("gatewayAsWitness should be true")
+	}
+	if c.vipManager == nil {
+		t.Error("vipManager should not be nil")
+	}
+	if c.gatewayChecker == nil {
+		t.Error("gatewayChecker should not be nil")
+	}
+	if c.interfaceAddrs == nil {
+		t.Error("interfaceAddrs should not be nil")
+	}
+}

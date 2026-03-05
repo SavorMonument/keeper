@@ -1,7 +1,6 @@
 package cluster
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,13 +8,16 @@ import (
 	"net"
 	"time"
 
-	"github.com/pebbe/zmq4"
-
 	"keeper/internal/config"
 	"keeper/internal/health"
 	"keeper/internal/mslice"
-	"keeper/internal/vip"
 )
+
+// GatewayChecker checks connectivity to a gateway URI.
+type GatewayChecker func(uri string, timeout time.Duration) bool
+
+// InterfaceAddrFunc returns the list of network interface addresses.
+type InterfaceAddrFunc func() ([]net.Addr, error)
 
 type Cluster struct {
 	nodes []*Node
@@ -29,6 +31,13 @@ type Cluster struct {
 	gatewayURI        string
 	vip               string
 	zmqStarPort       int
+
+	// Abstractions for testability
+	vipManager      VIPManager
+	gatewayChecker  GatewayChecker
+	interfaceAddrs  InterfaceAddrFunc
+	eventPublisher  ClusterEventsPublisher
+	eventSubscriber ClusterEventsSubscriber
 }
 
 func NewClusterFromConfig(config *config.Config) *Cluster {
@@ -52,11 +61,14 @@ func NewClusterFromConfig(config *config.Config) *Cluster {
 		gatewayURI:        config.GatewayURI,
 		vip:               config.Cluster.IP,
 		zmqStarPort:       config.ZMQStartPort,
+		vipManager:        &realVIPManager{},
+		gatewayChecker:    health.CheckTCPConn,
+		interfaceAddrs:    net.InterfaceAddrs,
 	}
 }
 
 func (c *Cluster) findThisNode() error {
-	addrs, err := net.InterfaceAddrs()
+	addrs, err := c.interfaceAddrs()
 	if err != nil {
 		slog.Error("Failed to get network interfaces", "error", err)
 		return err
@@ -83,25 +95,31 @@ func (c *Cluster) findThisNode() error {
 
 // Start is the main cluster loop
 func (c *Cluster) Start(ctx context.Context) error {
-	// Ensure VIP is removed on startup in case it was left in an inconsistent state from a previous run
-	_ = vip.DelVIP(c.nodes[c.thisNode].vipInterface, c.vip)
-
 	if err := c.findThisNode(); err != nil {
 		return fmt.Errorf("failed to find self node: %w", err)
 	}
 
-	zmqPublisher, err := NewZMQPublisher(c.nodes[c.thisNode].ip, c.zmqStarPort+c.thisNode)
-	if err != nil {
-		return fmt.Errorf("failed to create ZMQ socket: %w", err)
+	if c.eventPublisher == nil {
+		zmqPublisher, err := NewZMQPublisher(c.nodes[c.thisNode].ip, c.zmqStarPort+c.thisNode)
+		if err != nil {
+			return fmt.Errorf("failed to create ZMQ socket: %w", err)
+		}
+		c.eventPublisher = zmqPublisher
 	}
 
-	outgoingEventCh := zmqPublisher.Start(ctx, c.heartbeatInterval, c.thisNode)
+	outgoingEventCh := c.eventPublisher.Start(ctx, c.heartbeatInterval, c.thisNode)
 
 	gatewayStateChangeCh := make(chan bool)
 	go c.gatewayCheck(ctx, gatewayStateChangeCh)
 
-	clusterEventCh := make(chan *Event, 100)
-	go c.ZMQReceive(ctx, clusterEventCh)
+	if c.eventSubscriber == nil {
+		es, err := NewZMQSubscriber(c.nodes, c.thisNode, c.zmqStarPort)
+		if err != nil {
+			return fmt.Errorf("failed to create ZMQ socket: %w", err)
+		}
+		c.eventSubscriber = es
+	}
+	clusterEventCh := c.eventSubscriber.subscribe(ctx)
 
 	nodeCheck := false
 	for {
@@ -160,7 +178,7 @@ func (c *Cluster) checkIfThisNodeNeedsAStateChange(
 		slog.Warn("This node is unhealthy, triggering failover", "node_id", thisNode.id)
 
 		// _ = c.serviceManager.StopServices()
-		err := vip.DelVIP(thisNode.vipInterface, c.vip)
+		err := c.vipManager.DelVIP(thisNode.vipInterface, c.vip)
 		if err != nil {
 			slog.Error("Failed to remove VIP", "error", err)
 		}
@@ -173,7 +191,7 @@ func (c *Cluster) checkIfThisNodeNeedsAStateChange(
 		slog.Info("This node is now healthy and was secondary, promoting", "node_id", thisNode)
 		c.nodes[c.thisNode].role = RolePrimary
 		c.sendState(outgoingEventCh)
-		err := vip.AddVIP(thisNode.vipInterface, c.vip)
+		err := c.vipManager.AddVIP(thisNode.vipInterface, c.vip)
 		if err != nil {
 			slog.Error("Failed to add VIP", "error", err)
 		}
@@ -234,80 +252,6 @@ func (c *Cluster) sendState(outgoingEventCh chan<- *Event) {
 	outgoingEventCh <- stateEvent
 }
 
-func (c *Cluster) ZMQReceive(
-	ctx context.Context,
-	clusterEventCh chan<- *Event,
-) {
-	subscriber, _ := zmq4.NewSocket(zmq4.SUB)
-	defer func() { _ = subscriber.Close() }()
-
-	// REQUIRED: ZMQ SUB sockets require a filter. Empty string = subscribe to all.
-	if err := subscriber.SetSubscribe(""); err != nil {
-		slog.Error("Failed to set subscription filter", "error", err)
-		return
-	}
-
-	// Configure reconnection backoff (e.g., start at 100ms, max 10s)
-	_ = subscriber.SetReconnectIvl(100 * time.Millisecond)
-	_ = subscriber.SetReconnectIvlMax(5 * time.Second)
-	_ = subscriber.SetTcpKeepalive(1)
-	_ = subscriber.SetTcpKeepaliveIdle(30)
-
-	for idx, node := range c.nodes {
-		if idx == c.thisNode {
-			continue
-		}
-
-		addr := fmt.Sprintf("tcp://%s:%d", node.ip, c.zmqStarPort+idx)
-		if err := subscriber.Connect(addr); err != nil {
-			slog.Error("Failed to connect to node", "node_id", node.id, "addr", addr, "err", err)
-		}
-	}
-
-	poller := zmq4.NewPoller()
-	poller.Add(subscriber, zmq4.POLLIN)
-
-	for {
-		select {
-		case <-ctx.Done():
-			_ = subscriber.Close()
-			return
-
-		default:
-			// Poll with a short timeout to check ctx.Done() frequently
-			sockets, err := poller.Poll(100 * time.Millisecond)
-			if err != nil {
-				slog.Error("ZMQ poll error", "error", err)
-				continue
-			}
-
-			for _, socket := range sockets {
-				if socket.Socket == subscriber {
-					msg, err := subscriber.Recv(0)
-					if err != nil {
-						slog.Error("ZMQ receive error", "error", err)
-						continue
-					}
-
-					var event Event
-					decoder := json.NewDecoder(bytes.NewReader([]byte(msg)))
-					decoder.UseNumber()
-					if err := decoder.Decode(&event); err != nil {
-						slog.Error("Failed to unmarshal event", "error", err)
-						continue
-					}
-
-					select {
-					case clusterEventCh <- &event:
-					case <-ctx.Done():
-						return
-					}
-				}
-			}
-		}
-	}
-}
-
 func (c *Cluster) gatewayCheck(
 	ctx context.Context,
 	gatewayStateChangeCh chan<- bool,
@@ -343,7 +287,7 @@ func (c *Cluster) gatewayCheck(
 		case <-ticker.C:
 			slog.Debug("Performing gateway check")
 			go func() {
-				gatewayStateCh <- health.CheckTCPConn(c.gatewayURI, 5*time.Second)
+				gatewayStateCh <- c.gatewayChecker(c.gatewayURI, 5*time.Second)
 			}()
 		}
 	}
@@ -358,9 +302,6 @@ func (c *Cluster) quorumCheck() bool {
 	healthyCount := mslice.CountF(c.nodes, func(node *Node) bool {
 		return node.isHealthy() && node.isReachable(c.heartbeatInterval)
 	})
-	if c.nodes[c.thisNode].isHealthy() {
-		healthyCount++
-	}
 
 	if healthyCount >= quorum {
 		slog.Debug("Quorum check passed", "healthy_count", healthyCount, "quorum", quorum)

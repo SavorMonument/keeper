@@ -48,6 +48,8 @@ elif [ "$1" == "deploy" ]; then
   generate_invetory_file
   build_go
   deploy_keeper
-else
-  echo "Usage: $0 full|deploy"
+elif [ "$1" == "test" ]; then
+   go test -count=1 "${SCRIPT_DIR}/../internal/cluster/..."
+else 
+  echo "Usage: $0 full|deploy|test"
 fi
