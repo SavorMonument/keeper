@@ -101,7 +101,6 @@ func NewZMQSubscriber(
 ) (*ZMQSubscriber, error) {
 	subscriber, err := zmq4.NewSocket(
 		zmq4.SUB)
-	defer func() { _ = subscriber.Close() }()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create ZMQ SUB socket: %w", err)
 	}
@@ -122,9 +121,9 @@ func NewZMQSubscriber(
 			continue
 		}
 
-		addr := fmt.Sprintf("tcp://%s:%d", node.ip, zmqStarPort+idx)
+		addr := fmt.Sprintf("tcp://%s:%d", node.IP, zmqStarPort+idx)
 		if err := subscriber.Connect(addr); err != nil {
-			slog.Error("Failed to connect to node", "node_id", node.id, "addr", addr, "err", err)
+			slog.Error("Failed to connect to node", "node_id", node.ID, "addr", addr, "err", err)
 		}
 	}
 	return &ZMQSubscriber{

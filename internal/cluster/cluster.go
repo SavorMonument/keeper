@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
 	"time"
 
 	"keeper/internal/config"
@@ -20,6 +21,7 @@ type GatewayChecker func(uri string, timeout time.Duration) bool
 type InterfaceAddrFunc func() ([]net.Addr, error)
 
 type Cluster struct {
+	debug bool
 	nodes []*Node
 	// serviceManager smanager.ServiceManager
 	thisNode int
@@ -44,14 +46,15 @@ func NewClusterFromConfig(config *config.Config) *Cluster {
 	nodes := make([]*Node, len(config.Nodes))
 	for idx, nodeConfig := range config.Nodes {
 		nodes[idx] = &Node{
-			id:           idx,
-			hostname:     nodeConfig.Name,
-			ip:           nodeConfig.IP,
-			vipInterface: nodeConfig.VIPInterface,
+			ID:           idx,
+			Hostname:     nodeConfig.Name,
+			IP:           nodeConfig.IP,
+			VipInterface: nodeConfig.VIPInterface,
 		}
 	}
 
 	return &Cluster{
+		debug:       config.Debug,
 		nodes:       nodes,
 		storagePath: config.Cluster.StoragePath,
 		state:       StateUnknown,
@@ -67,6 +70,52 @@ func NewClusterFromConfig(config *config.Config) *Cluster {
 	}
 }
 
+func (c *Cluster) DumpClusterToDisk(path string) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		slog.Error("Failed to open file for writing cluster state", "error", err)
+		return
+	}
+	defer func() {
+		err := f.Close()
+		if err != nil {
+			slog.Error("Failed to close file after writing cluster state", "error", err)
+		}
+	}()
+
+	nodes := make([]map[string]any, len(c.nodes))
+	for i, node := range c.nodes {
+		nodes[i] = map[string]any{
+			"id":              node.ID,
+			"hostname":        node.Hostname,
+			"ip":              node.IP,
+			"vip_interface":   node.VipInterface,
+			"role":            node.Role.String(),
+			"gateway_healthy": node.GatewayHealthy,
+			"last_heartbeat":  node.LastHeartbeat,
+			"cpu_snapshot":    node.CPUSnapshot,
+			"mem_snapshot":    node.MemortySnapshot,
+			"disk_snapshot":   node.DiskSnapshots,
+			"is_healthy":      node.isHealthy(),
+		}
+	}
+
+	data := struct {
+		Nodes []map[string]any `json:"nodes"`
+		State string           `json:"state"`
+	}{
+		Nodes: nodes,
+		State: c.state.String(),
+	}
+
+	encoder := json.NewEncoder(f)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(data); err != nil {
+		slog.Error("Failed to write cluster state to file", "error", err)
+		return
+	}
+}
+
 func (c *Cluster) findThisNode() error {
 	addrs, err := c.interfaceAddrs()
 	if err != nil {
@@ -79,9 +128,9 @@ func (c *Cluster) findThisNode() error {
 		if ipnet, ok := address.(*net.IPNet); ok {
 			if ipnet.IP.To4() != nil {
 				for idx, node := range c.nodes {
-					if node.ip == ipnet.IP.String() {
+					if node.IP == ipnet.IP.String() {
 						c.thisNode = idx
-						slog.Info("Indetified self node", "node_id", node.id, "ip", node.ip)
+						slog.Info("Indetified self node", "node_id", node.ID, "ip", node.IP)
 						return nil
 					}
 				}
@@ -100,7 +149,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 	}
 
 	if c.eventPublisher == nil {
-		zmqPublisher, err := NewZMQPublisher(c.nodes[c.thisNode].ip, c.zmqStarPort+c.thisNode)
+		zmqPublisher, err := NewZMQPublisher(c.nodes[c.thisNode].IP, c.zmqStarPort+c.thisNode)
 		if err != nil {
 			return fmt.Errorf("failed to create ZMQ socket: %w", err)
 		}
@@ -131,7 +180,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 			return nil
 		case newState := <-gatewayStateChangeCh:
 			slog.Info("Received gateway state change", "isHealthy", newState)
-			c.nodes[c.thisNode].gatewayHealthy = newState
+			c.nodes[c.thisNode].GatewayHealthy = newState
 			c.sendState(outgoingEventCh)
 			c.checkIfThisNodeNeedsAStateChange(outgoingEventCh)
 		case event := <-clusterEventCh:
@@ -139,9 +188,9 @@ func (c *Cluster) Start(ctx context.Context) error {
 			case NodeState:
 				idNum, _ := event.Data["id"].(json.Number).Int64()
 				id := int(idNum)
-				c.nodes[id].gatewayHealthy = event.Data["gatewayHealthy"].(bool)
+				c.nodes[id].GatewayHealthy = event.Data["gatewayHealthy"].(bool)
 				roleNum, _ := event.Data["role"].(json.Number).Int64()
-				c.nodes[id].role = Role(roleNum)
+				c.nodes[id].Role = Role(roleNum)
 				// In case of buffered events(after a transition), we want to do a node check only after we have all the latest states
 				// Sets the nodeCheck flag to trigger a node check after we have processed all buffered events
 				nodeCheck = true
@@ -149,8 +198,8 @@ func (c *Cluster) Start(ctx context.Context) error {
 				idNum, _ := event.Data["id"].(json.Number).Int64()
 				id := int(idNum)
 				tsNum, _ := event.Data["timestamp"].(json.Number).Int64()
-				c.nodes[id].lastHeartbeat = tsNum
-				slog.Debug("Received heartbeat", "node", c.nodes[id].hostname, "node_id", id, "timestamp", tsNum)
+				c.nodes[id].LastHeartbeat = tsNum
+				slog.Debug("Received heartbeat", "node", c.nodes[id].Hostname, "node_id", id, "timestamp", tsNum)
 			case RequestState:
 				c.sendState(outgoingEventCh)
 			}
@@ -158,6 +207,9 @@ func (c *Cluster) Start(ctx context.Context) error {
 				c.checkIfThisNodeNeedsAStateChange(outgoingEventCh)
 				nodeCheck = false
 			}
+		}
+		if c.debug {
+			c.DumpClusterToDisk("./cluster_state.json")
 		}
 	}
 }
@@ -175,23 +227,23 @@ func (c *Cluster) checkIfThisNodeNeedsAStateChange(
 	// slog.Info("Triggering state change for this node", "node_id", thisNode.id, "new_gateway_state", thisNode.gatewayState)
 	if c.shouldDemote() {
 
-		slog.Warn("This node is unhealthy, triggering failover", "node_id", thisNode.id)
+		slog.Warn("This node is unhealthy, triggering failover", "node_id", thisNode.ID)
 
 		// _ = c.serviceManager.StopServices()
-		err := c.vipManager.DelVIP(thisNode.vipInterface, c.vip)
+		err := c.vipManager.DelVIP(thisNode.VipInterface, c.vip)
 		if err != nil {
 			slog.Error("Failed to remove VIP", "error", err)
 		}
 		// releaseVIP()
 		// detachDrbd()
 		// demoteToSecondary()
-		c.nodes[c.thisNode].role = RoleSecondary
+		c.nodes[c.thisNode].Role = RoleSecondary
 		c.sendState(outgoingEventCh)
 	} else if c.shouldPromote() {
 		slog.Info("This node is now healthy and was secondary, promoting", "node_id", thisNode)
-		c.nodes[c.thisNode].role = RolePrimary
+		c.nodes[c.thisNode].Role = RolePrimary
 		c.sendState(outgoingEventCh)
-		err := c.vipManager.AddVIP(thisNode.vipInterface, c.vip)
+		err := c.vipManager.AddVIP(thisNode.VipInterface, c.vip)
 		if err != nil {
 			slog.Error("Failed to add VIP", "error", err)
 		}
@@ -207,7 +259,7 @@ func (c *Cluster) checkIfThisNodeNeedsAStateChange(
 }
 
 func (c *Cluster) shouldDemote() bool {
-	return c.nodes[c.thisNode].role == RolePrimary && (c.state != StateHealthy || !c.nodes[c.thisNode].isHealthy())
+	return c.nodes[c.thisNode].Role == RolePrimary && (c.state != StateHealthy || !c.nodes[c.thisNode].isHealthy())
 }
 
 func (c *Cluster) shouldPromote() bool {
@@ -217,12 +269,12 @@ func (c *Cluster) shouldPromote() bool {
 		return false
 	}
 	// If this node is not secondary, we do not promote
-	if thisNode.role != RoleSecondary {
+	if thisNode.Role != RoleSecondary {
 		return false
 	}
 	// If any other node is primary, we do not promote
 	for _, node := range c.nodes {
-		if node.role == RolePrimary {
+		if node.Role == RolePrimary {
 			return false
 		}
 	}
@@ -245,8 +297,8 @@ func (c *Cluster) sendState(outgoingEventCh chan<- *Event) {
 		Type: NodeState,
 		Data: map[string]any{
 			"id":             c.thisNode,
-			"gatewayHealthy": c.nodes[c.thisNode].gatewayHealthy,
-			"role":           c.nodes[c.thisNode].role,
+			"gatewayHealthy": c.nodes[c.thisNode].GatewayHealthy,
+			"role":           c.nodes[c.thisNode].Role,
 		},
 	}
 	outgoingEventCh <- stateEvent

@@ -48,6 +48,24 @@ elif [ "$1" == "deploy" ]; then
   generate_invetory_file
   build_go
   deploy_keeper
+elif [ "$1" == "deploy_fast" ]; then
+  build_go
+  IPS=$(sed -n '/nodes:/,$p' config.yml | grep -oE '[0-9]{1,3}(\.[0-9]{1,3}){3}')
+  deploy_one_node() {
+    local ip=$1
+    ssh root@$ip "systemctl stop keeper"
+    scp "${SCRIPT_DIR}/../config.yml" root@$ip:/opt/cluster/
+    scp "${SCRIPT_DIR}/../bin/keeper" root@$ip:/opt/cluster/
+    ssh root@$ip "chmod +x /opt/cluster/keeper"
+    ssh root@$ip "systemctl start keeper"
+  }
+
+  for ip in $IPS; do
+    deploy_one_node $ip &
+  done
+  wait
+  echo "Deployment to all nodes completed."
+
 elif [ "$1" == "test" ]; then
    go test -count=1 "${SCRIPT_DIR}/../internal/cluster/..."
 else 

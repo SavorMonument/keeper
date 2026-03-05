@@ -37,27 +37,40 @@ const (
 	RoleQuorum
 )
 
+func (r Role) String() string {
+	switch r {
+	case RoleSecondary:
+		return "Secondary"
+	case RolePrimary:
+		return "Primary"
+	case RoleQuorum:
+		return "Quorum"
+	default:
+		return "InvalidRole"
+	}
+}
+
 type Node struct {
-	id           int
-	hostname     string
-	ip           string
-	vipInterface string
+	ID           int
+	Hostname     string
+	IP           string
+	VipInterface string
 
-	role           Role
-	gatewayHealthy bool
-	lastHeartbeat  int64
+	Role           Role
+	GatewayHealthy bool
+	LastHeartbeat  int64
 
-	cpuSnapshot     float64
-	memortySnapshot health.MemorySnapshot
-	diskSnapshots   []health.DiskSnapshot
+	CPUSnapshot     float64
+	MemortySnapshot health.MemorySnapshot
+	DiskSnapshots   []health.DiskSnapshot
 }
 
 func (n *Node) isHealthy() bool {
-	return n.gatewayHealthy
+	return n.GatewayHealthy
 }
 
 func (n *Node) isReachable(heartBeat time.Duration) bool {
-	return n.lastHeartbeat > time.Now().Add(-3*heartBeat).Unix()
+	return n.LastHeartbeat > time.Now().Add(-3*heartBeat).Unix()
 }
 
 // func (n *Node) UpdateState() {

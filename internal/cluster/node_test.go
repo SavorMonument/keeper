@@ -17,7 +17,7 @@ func TestNode_isHealthy(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			n := &Node{gatewayHealthy: tt.gatewayHealthy}
+			n := &Node{GatewayHealthy: tt.gatewayHealthy}
 			if got := n.isHealthy(); got != tt.want {
 				t.Errorf("isHealthy() = %v, want %v", got, tt.want)
 			}
@@ -57,7 +57,7 @@ func TestNode_isReachable(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			n := &Node{lastHeartbeat: tt.lastHeartbeat}
+			n := &Node{LastHeartbeat: tt.lastHeartbeat}
 			if got := n.isReachable(heartbeat); got != tt.want {
 				t.Errorf("isReachable() = %v, want %v (lastHeartbeat=%d, threshold=%d)",
 					got, tt.want, tt.lastHeartbeat, time.Now().Add(-3*heartbeat).Unix())
