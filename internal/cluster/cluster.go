@@ -14,6 +14,11 @@ import (
 	"keeper/internal/mslice"
 )
 
+type ServiceManager interface {
+	StartServices() error
+	StopServices() error
+}
+
 // GatewayChecker checks connectivity to a gateway URI.
 type GatewayChecker func(uri string, timeout time.Duration) bool
 
