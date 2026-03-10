@@ -4,6 +4,7 @@ package smanager
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -14,6 +15,23 @@ import (
 )
 
 const ServiceDirName = "services"
+
+type fileSystem interface {
+	DirExists(path string) (bool, error)
+	ListDirectoriesFlat(path string) ([]string, error)
+	ListFiles(path string) ([]string, error)
+	ReadFile(path string) ([]byte, error)
+	CloneRepo(repoURL, destination string) error
+	PullRepo(repoPath string) error
+}
+
+type dockerHandler interface {
+	GetProject(composePath string) (*types.Project, error)
+	Up(ctx context.Context, project *types.Project) error
+	Down(ctx context.Context, project *types.Project) error
+	CreateVolume(ctx context.Context, volumeName, bindLocation string) error
+	PullProject(ctx context.Context, project *types.Project) error
+}
 
 type ServiceManager struct {
 	storagePath string
@@ -83,10 +101,12 @@ func (sm *ServiceManager) Stop(ctx context.Context) error {
 }
 
 func (sm *ServiceManager) Update(ctx context.Context) error {
+	// Pull the github repository
 	if err := sm.fileSystem.PullRepo(filepath.Join(sm.installPath, ServiceDirName)); err != nil {
 		return fmt.Errorf("failed to pull repository: %w", err)
 	}
 
+	// Read all the directory services listed in the repository
 	var apps []string
 	if a, err := sm.fileSystem.ListDirectoriesFlat(filepath.Join(sm.installPath, ServiceDirName)); err != nil {
 		return fmt.Errorf("failed to list service directories: %w", err)
@@ -101,41 +121,45 @@ func (sm *ServiceManager) Update(ctx context.Context) error {
 			return ctx.Err()
 		}
 
+		// Read project config(docker compose) from disk
 		project, err := sm.dockerHandler.GetProject(filepath.Join(sm.installPath, ServiceDirName, app))
 		if err != nil {
-			return err
+			slog.Error("Failed to read project configuration", "app", app, "error", err)
 		}
 
+		// Create all missing volumes defined in the compose file
 		if err := sm.ensureVolumes(ctx, project); err != nil {
-			return fmt.Errorf("failed to initialize volumes for project %s: %w", project.Name, err)
+			slog.Error("Failed to initialize volumes for project", "app", app, "error", err)
 		}
 
-		// Make sure to pull the latest image in order to be prepared for a quick failover
+		// Pull all compose images so they are ready
 		if err := sm.dockerHandler.PullProject(ctx, project); err != nil {
-			return fmt.Errorf("failed to pull project %s: %w", project.Name, err)
+			slog.Error("Failed to pull project images", "app", app, "error", err)
 		}
 		newApps[app] = project
 	}
 
 	if sm.isStarted {
+		// Stop apps that are no longer defined in the repository
 		excludedApps := mslice.MapDiff(sm.managedApps, newApps)
 		for name, prj := range excludedApps {
 			err := sm.downProject(ctx, prj)
 			if err != nil {
-				return fmt.Errorf("failed to stop project %s: %w", name, err)
+				slog.Error("Failed to stop project", "app", name, "error", err)
 			}
 		}
 
 		newAndUpdatedApps := mslice.MapDiff(newApps, sm.managedApps)
-		for inBoth, value := range mslice.MapIntersection(newAndUpdatedApps, sm.managedApps) {
+		for inBoth, value := range mslice.MapIntersection(newApps, sm.managedApps) {
 			if reflect.DeepEqual(value, sm.managedApps[inBoth]) {
 				newAndUpdatedApps[inBoth] = sm.managedApps[inBoth]
 			}
 		}
 
+		// Start new apps and apps with updated configuration
 		for name, prj := range newAndUpdatedApps {
 			if err := sm.upProject(ctx, prj); err != nil {
-				return fmt.Errorf("failed to start project %s: %w", name, err)
+				slog.Error("Failed to start project", "app", name, "error", err)
 			}
 		}
 	}
