@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -12,13 +13,6 @@ import (
 
 	"github.com/compose-spec/compose-go/v2/loader"
 	"github.com/compose-spec/compose-go/v2/types"
-	composeapi "github.com/docker/compose/v2/pkg/api"
-	"github.com/docker/compose/v2/pkg/compose"
-
-	"github.com/docker/cli/cli/command"
-	"github.com/docker/cli/cli/flags"
-	"github.com/docker/docker/api/types/volume"
-	"github.com/docker/docker/client"
 )
 
 // ---------------------------------------------------------------------------
@@ -125,28 +119,35 @@ type dockerHandler interface {
 	PullProject(ctx context.Context, project *types.Project) error
 }
 
-// dockerHandlerImpl delegates compose operations to the Docker Compose SDK
-// (github.com/docker/compose/v2) instead of reimplementing container
-// orchestration against the low-level Docker Engine API.
+// dockerHandlerImpl delegates compose operations to the `docker compose` CLI
+// instead of embedding the heavy Docker Compose SDK (which transitively pulls
+// in Kubernetes, AWS SDK, BuildKit, and many other large dependencies).
 type dockerHandlerImpl struct {
-	composeService composeapi.Compose
-	dockerCli      client.APIClient
+	dockerBin string // absolute path to the docker binary
 }
 
 func newDockerHandlerImpl() (*dockerHandlerImpl, error) {
-	// Create a Docker CLI instance required by the compose SDK.
-	cli, err := command.NewDockerCli()
+	bin, err := exec.LookPath("docker")
 	if err != nil {
-		return nil, fmt.Errorf("create docker cli: %w", err)
+		return nil, fmt.Errorf("docker binary not found in PATH: %w", err)
 	}
-	if err := cli.Initialize(flags.NewClientOptions()); err != nil {
-		return nil, fmt.Errorf("initialize docker cli: %w", err)
-	}
+	return &dockerHandlerImpl{dockerBin: bin}, nil
+}
 
-	return &dockerHandlerImpl{
-		composeService: compose.NewComposeService(cli),
-		dockerCli:      cli.Client(),
-	}, nil
+// composeFile returns the path to the docker-compose.yml file for a project.
+func composeFile(project *types.Project) string {
+	return filepath.Join(project.WorkingDir, "docker-compose.yml")
+}
+
+// run executes a command with the given context, returning a wrapped error
+// that includes stderr output on failure.
+func (dh *dockerHandlerImpl) run(ctx context.Context, args ...string) error {
+	cmd := exec.CommandContext(ctx, dh.dockerBin, args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s: %w\n%s", strings.Join(append([]string{"docker"}, args...), " "), err, out)
+	}
+	return nil
 }
 
 // GetProject loads a compose project from the given directory. It expects a
@@ -161,26 +162,21 @@ func (dh *dockerHandlerImpl) GetProject(composePath string) (*types.Project, err
 	return loader.LoadWithContext(context.Background(), config)
 }
 
-// Up delegates to the compose SDK to bring up all services in the project.
-// This handles network creation, dependency ordering, image pulling, container
-// creation/recreation, and all other compose-up semantics automatically.
+// Up shells out to `docker compose up` to bring up all services in the project.
 func (dh *dockerHandlerImpl) Up(ctx context.Context, project *types.Project) error {
-	return dh.composeService.Up(ctx, project, composeapi.UpOptions{
-		Create: composeapi.CreateOptions{
-			RemoveOrphans: true,
-			Recreate:      composeapi.RecreateDiverged,
-			QuietPull:     true,
-		},
-	})
+	return dh.run(ctx,
+		"compose", "-f", composeFile(project), "-p", project.Name,
+		"up", "-d", "--remove-orphans", "--quiet-pull",
+	)
 }
 
-// Down delegates to the compose SDK to stop and remove all containers
+// Down shells out to `docker compose down` to stop and remove all containers
 // belonging to the project.
 func (dh *dockerHandlerImpl) Down(ctx context.Context, project *types.Project) error {
-	return dh.composeService.Down(ctx, project.Name, composeapi.DownOptions{
-		RemoveOrphans: true,
-		Project:       project,
-	})
+	return dh.run(ctx,
+		"compose", "-f", composeFile(project), "-p", project.Name,
+		"down", "--remove-orphans",
+	)
 }
 
 // CreateVolume creates a Docker named volume backed by a bind mount at
@@ -191,26 +187,22 @@ func (dh *dockerHandlerImpl) CreateVolume(ctx context.Context, name, bindLocatio
 		return fmt.Errorf("create bind directory %q: %w", bindLocation, err)
 	}
 
-	volOptions := volume.CreateOptions{
-		Name:   name,
-		Driver: "local",
-		Labels: map[string]string{"managed_by": "keeper"},
-		DriverOpts: map[string]string{
-			"type":   "none",
-			"device": bindLocation,
-			"o":      "bind",
-		},
-	}
-	if _, err := dh.dockerCli.VolumeCreate(ctx, volOptions); err != nil {
-		return fmt.Errorf("create volume %q: %w", name, err)
-	}
-	return nil
+	return dh.run(ctx,
+		"volume", "create",
+		"--driver", "local",
+		"--label", "managed_by=keeper",
+		"--opt", "type=none",
+		"--opt", "device="+bindLocation,
+		"--opt", "o=bind",
+		name,
+	)
 }
 
-// PullProject delegates to the compose SDK to pull the latest images for
-// every service defined in the project.
+// PullProject shells out to `docker compose pull` to pull the latest images
+// for every service defined in the project.
 func (dh *dockerHandlerImpl) PullProject(ctx context.Context, project *types.Project) error {
-	return dh.composeService.Pull(ctx, project, composeapi.PullOptions{
-		Quiet: true,
-	})
+	return dh.run(ctx,
+		"compose", "-f", composeFile(project), "-p", project.Name,
+		"pull", "--quiet",
+	)
 }
