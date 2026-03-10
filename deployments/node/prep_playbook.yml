@@ -94,3 +94,19 @@
         name: drbd
         state: restarted
         enabled: yes
+
+- name: Generate and display Ed25519 keys
+  hosts: all
+  tasks:
+    - name: Generate Ed25519 keypair
+      community.crypto.openssh_keypair:
+        path: "~/.ssh/id_ed25519"
+        type: ed25519
+        state: present
+      register: ssh_key_info
+
+    - name: User Instruction Output
+      debug:
+        msg: |
+          [ACTION REQUIRED] Make sure this public key is added to the git server: {{ inventory_hostname }}
+          Key: {{ ssh_key_info.public_key }}

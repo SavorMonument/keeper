@@ -19,7 +19,7 @@ nodes:
       id: 3
       is_primary: false
   vars:
-    deploy_location: /opt/cluster
+    deploy_location: /opt/keeper
     drbd_device: /dev/drbd0
     drbd_port: 7789
     drbd_resource_name: cluster_storage

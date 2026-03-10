@@ -39,7 +39,12 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	go doneOnSigint(cancel)
 
-	mainCluster := cluster.NewClusterFromConfig(config)
+	mainCluster, err := cluster.NewClusterFromConfig(config)
+	if err != nil {
+		slog.Error("Failed to create cluster", "error", err)
+		return
+	}
+
 	if err := mainCluster.Start(ctx); err != nil {
 		slog.Error("Cluster stopped with error", "error", err)
 	}

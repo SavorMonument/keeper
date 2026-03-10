@@ -12,6 +12,7 @@ import (
 	"keeper/internal/config"
 	"keeper/internal/health"
 	"keeper/internal/mslice"
+	"keeper/internal/smanager"
 )
 
 type ServiceManager interface {
@@ -25,12 +26,19 @@ type GatewayChecker func(uri string, timeout time.Duration) bool
 // InterfaceAddrFunc returns the list of network interface addresses.
 type InterfaceAddrFunc func() ([]net.Addr, error)
 
+type ServiceHandler interface {
+	Init(ctx context.Context) error
+	Update(context.Context) error
+	Start(context.Context) error
+	Stop(context.Context) error
+}
+
 type Cluster struct {
-	debug bool
-	nodes []*Node
-	// serviceManager smanager.ServiceManager
-	thisNode int
-	state    State
+	debug          bool
+	nodes          []*Node
+	serviceManager ServiceHandler
+	thisNode       int
+	state          State
 
 	gatewayAsWitness  bool
 	heartbeatInterval time.Duration
@@ -47,7 +55,7 @@ type Cluster struct {
 	eventSubscriber ClusterEventsSubscriber
 }
 
-func NewClusterFromConfig(config *config.Config) *Cluster {
+func NewClusterFromConfig(config *config.Config) (*Cluster, error) {
 	nodes := make([]*Node, len(config.Nodes))
 	for idx, nodeConfig := range config.Nodes {
 		nodes[idx] = &Node{
@@ -62,24 +70,34 @@ func NewClusterFromConfig(config *config.Config) *Cluster {
 
 	// Sanity checks
 	if len(nodes) < 2 {
-		panic("At least 2 nodes are required to form a cluster")
+		return nil, fmt.Errorf("At least 2 nodes are required to form a cluster")
 	} else if config.Cluster.StoragePath == "" {
-		panic("Storage path is required for cluster state")
+		return nil, fmt.Errorf("Storage path is required for cluster state")
 	} else if config.GatewayURI == "" {
-		panic("Gateway URI is required for health checks")
+		return nil, fmt.Errorf("Gateway URI is required for health checks")
 	} else if config.Cluster.IP == "" {
-		panic("Cluster VIP IP is required")
+		return nil, fmt.Errorf("Cluster VIP IP is required")
 	} else if config.Cluster.ZMQStartPort == 0 {
-		panic("Cluster ZMQ start port is required")
+		return nil, fmt.Errorf("Cluster ZMQ start port is required")
 	} else if config.Cluster.HearthbeatIntervalSec <= 0 {
-		panic("Cluster heartbeat interval must be greater than 0")
+		return nil, fmt.Errorf("Cluster heartbeat interval must be greater than 0")
+	}
+
+	serviceManager, err := smanager.NewServiceManager(
+		config.Cluster.StoragePath,
+		config.InstallPath,
+		config.Cluster.ServiceRepoURL,
+	)
+	if err != nil {
+		return nil, fmt.Errorf(fmt.Sprintf("Failed to initialize service manager: %v", err))
 	}
 
 	return &Cluster{
-		debug:       config.Debug,
-		nodes:       nodes,
-		storagePath: config.Cluster.StoragePath,
-		state:       StateUnknown,
+		debug:          config.Debug,
+		nodes:          nodes,
+		serviceManager: serviceManager,
+		storagePath:    config.Cluster.StoragePath,
+		state:          StateUnknown,
 		// serviceManager: smanager.NewServiceManager(),
 		gatewayAsWitness:  config.Cluster.GatewayAsWitness,
 		heartbeatInterval: time.Duration(config.Cluster.HearthbeatIntervalSec) * time.Second,
@@ -89,7 +107,7 @@ func NewClusterFromConfig(config *config.Config) *Cluster {
 		vipManager:        &realVIPManager{},
 		gatewayChecker:    health.CheckTCPConn,
 		interfaceAddrs:    net.InterfaceAddrs,
-	}
+	}, nil
 }
 
 func (c *Cluster) DumpClusterToDisk(path string) {
@@ -192,9 +210,8 @@ func (c *Cluster) Start(ctx context.Context) error {
 	}
 	clusterEventCh := c.eventSubscriber.subscribe(ctx)
 
-	// Request the current state from the other nodes in the beggining
 	go func() {
-		time.Sleep(1500 * time.Millisecond)
+		time.Sleep(ReconnectMAXInterval + 500*time.Millisecond)
 		c.sendRequestStates(outgoingEventCh)
 	}()
 	nodeCheckTicker := time.NewTicker(5 * time.Second)
@@ -213,7 +230,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 			slog.Info("Received gateway state change", "isHealthy", newState)
 			c.nodes[c.thisNode].GatewayHealthy = newState
 			c.sendState(outgoingEventCh)
-			c.checkIfThisNodeNeedsAStateChange(outgoingEventCh)
+			c.checkIfThisNodeNeedsAStateChange(ctx, outgoingEventCh)
 		case event := <-clusterEventCh:
 			switch event.Type {
 			case NodeStateEvent:
@@ -248,7 +265,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 			nodeCheck = true
 		}
 		if len(clusterEventCh) == 0 && nodeCheck {
-			c.checkIfThisNodeNeedsAStateChange(outgoingEventCh)
+			c.checkIfThisNodeNeedsAStateChange(ctx, outgoingEventCh)
 			nodeCheck = false
 		}
 		if c.debug {
@@ -276,6 +293,7 @@ func (c *Cluster) stopServices(
 }
 
 func (c *Cluster) startServices(
+	ctx context.Context,
 	outgoingEventCh chan<- *Event,
 ) {
 	thisNode := c.nodes[c.thisNode]
@@ -285,6 +303,14 @@ func (c *Cluster) startServices(
 	err := c.vipManager.AddVIP(thisNode.VipInterface, c.vip)
 	if err != nil {
 		slog.Error("Failed to add VIP", "error", err)
+	}
+
+	if err := c.serviceManager.Init(ctx); err != nil {
+		slog.Error("Failed to initialize services", "error", err)
+	}
+
+	if err := c.serviceManager.Start(ctx); err != nil {
+		slog.Error("Failed to start services", "error", err)
 	}
 
 	// if thisNode.ShouldPromote() {
@@ -297,6 +323,7 @@ func (c *Cluster) startServices(
 }
 
 func (c *Cluster) checkIfThisNodeNeedsAStateChange(
+	ctx context.Context,
 	outgoingEventCh chan<- *Event,
 ) {
 	c.demoteUnreachableToUnknown()
@@ -312,7 +339,7 @@ func (c *Cluster) checkIfThisNodeNeedsAStateChange(
 	if c.shouldDemote() {
 		c.stopServices(outgoingEventCh)
 	} else if c.shouldPromote() {
-		c.startServices(outgoingEventCh)
+		c.startServices(ctx, outgoingEventCh)
 	}
 }
 

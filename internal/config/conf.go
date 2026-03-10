@@ -21,10 +21,12 @@ type Config struct {
 		HearthbeatIntervalSec int    `yaml:"heartbeat_interval_sec"`
 		IP                    string `yaml:"ip"`
 		StoragePath           string `yaml:"storage_path"`
+		ServiceRepoURL        string `yaml:"service_repo_url"`
 		GatewayAsWitness      bool   `yaml:"gateway_as_witness"`
 		ZMQStartPort          int    `yaml:"zmq_start_port"`
 	} `yaml:"cluster"`
-	GatewayURI string `yaml:"gateway_uri"`
+	GatewayURI  string `yaml:"gateway_uri"`
+	InstallPath string `yaml:"deploy_location"`
 }
 
 func FromFile(path string) (*Config, error) {

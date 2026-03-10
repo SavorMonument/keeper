@@ -4,12 +4,13 @@ package smanager
 import (
 	"context"
 	"fmt"
-	"log"
 	"path/filepath"
+	"reflect"
+	"strings"
 
 	"keeper/internal/mslice"
 
-	"github.com/compose-spec/compose-go/types"
+	"github.com/compose-spec/compose-go/v2/types"
 )
 
 const ServiceDirName = "services"
@@ -25,23 +26,63 @@ type ServiceManager struct {
 	dockerHandler dockerHandler
 }
 
-func NewServiceManager(installLocation, repoURL string) *ServiceManager {
-	return &ServiceManager{
-		installPath:   installLocation,
-		repoURL:       repoURL,
-		fileSystem:    &osFileSystem{},
-		dockerHandler: &dockerHandlerImpl{},
+func NewServiceManager(
+	storagePath string,
+	installPath string,
+	repoURL string,
+) (*ServiceManager, error) {
+	dh, err := newDockerHandlerImpl()
+	if err != nil {
+		return nil, fmt.Errorf("create docker handler: %w", err)
 	}
+	if storagePath == "" {
+		return nil, fmt.Errorf("storage path cannot be empty")
+	}
+	if installPath == "" {
+		return nil, fmt.Errorf("install path cannot be empty")
+	}
+	if !strings.HasPrefix(repoURL, "http") {
+		return nil, fmt.Errorf("invalid repository URL: %s", repoURL)
+	}
+	return &ServiceManager{
+		storagePath:   storagePath,
+		installPath:   installPath,
+		repoURL:       repoURL,
+		managedApps:   make(map[string]*types.Project),
+		fileSystem:    &fileSystemImpl{},
+		dockerHandler: dh,
+	}, nil
 }
 
-func (sm *ServiceManager) Init() error {
+func (sm *ServiceManager) Init(ctx context.Context) error {
 	if err := sm.cloneRepoIfMissing(); err != nil {
 		return fmt.Errorf("failed to initialize services repository: %w", err)
 	}
+
+	return sm.Update(ctx)
+}
+
+func (sm *ServiceManager) Start(ctx context.Context) error {
+	for name, prj := range sm.managedApps {
+		if err := sm.upProject(ctx, prj); err != nil {
+			return fmt.Errorf("failed to start project %s: %w", name, err)
+		}
+	}
+	sm.isStarted = true
 	return nil
 }
 
-func (sm *ServiceManager) PullRepo(ctx context.Context) error {
+func (sm *ServiceManager) Stop(ctx context.Context) error {
+	for name, prj := range sm.managedApps {
+		if err := sm.downProject(ctx, prj); err != nil {
+			return fmt.Errorf("failed to stop project %s: %w", name, err)
+		}
+	}
+	sm.isStarted = false
+	return nil
+}
+
+func (sm *ServiceManager) Update(ctx context.Context) error {
 	if err := sm.fileSystem.PullRepo(filepath.Join(sm.installPath, ServiceDirName)); err != nil {
 		return fmt.Errorf("failed to pull repository: %w", err)
 	}
@@ -65,7 +106,7 @@ func (sm *ServiceManager) PullRepo(ctx context.Context) error {
 			return err
 		}
 
-		if err := sm.initVolumes(ctx, project); err != nil {
+		if err := sm.ensureVolumes(ctx, project); err != nil {
 			return fmt.Errorf("failed to initialize volumes for project %s: %w", project.Name, err)
 		}
 
@@ -76,7 +117,6 @@ func (sm *ServiceManager) PullRepo(ctx context.Context) error {
 		newApps[app] = project
 	}
 
-	// sm.managedApps[app] = project
 	if sm.isStarted {
 		excludedApps := mslice.MapDiff(sm.managedApps, newApps)
 		for name, prj := range excludedApps {
@@ -86,8 +126,14 @@ func (sm *ServiceManager) PullRepo(ctx context.Context) error {
 			}
 		}
 
-		sm.managedApps = newApps
-		for name, prj := range sm.managedApps {
+		newAndUpdatedApps := mslice.MapDiff(newApps, sm.managedApps)
+		for inBoth, value := range mslice.MapIntersection(newAndUpdatedApps, sm.managedApps) {
+			if reflect.DeepEqual(value, sm.managedApps[inBoth]) {
+				newAndUpdatedApps[inBoth] = sm.managedApps[inBoth]
+			}
+		}
+
+		for name, prj := range newAndUpdatedApps {
 			if err := sm.upProject(ctx, prj); err != nil {
 				return fmt.Errorf("failed to start project %s: %w", name, err)
 			}
@@ -95,26 +141,6 @@ func (sm *ServiceManager) PullRepo(ctx context.Context) error {
 	}
 	sm.managedApps = newApps
 
-	return nil
-}
-
-func (sm *ServiceManager) Start(ctx context.Context) error {
-	for name, prj := range sm.managedApps {
-		if err := sm.upProject(ctx, prj); err != nil {
-			return fmt.Errorf("failed to start project %s: %w", name, err)
-		}
-	}
-	sm.isStarted = true
-	return nil
-}
-
-func (sm *ServiceManager) Stop(ctx context.Context) error {
-	for name, prj := range sm.managedApps {
-		if err := sm.downProject(ctx, prj); err != nil {
-			return fmt.Errorf("failed to stop project %s: %w", name, err)
-		}
-	}
-	sm.isStarted = false
 	return nil
 }
 
@@ -135,8 +161,8 @@ func (sm *ServiceManager) downProject(ctx context.Context, project *types.Projec
 func (sm *ServiceManager) cloneRepoIfMissing() error {
 	if ok, err := sm.fileSystem.DirExists(filepath.Join(sm.installPath, ServiceDirName)); err != nil {
 		return fmt.Errorf("failed to check directory: %w", err)
-	} else if !ok {
-		log.Printf("Service directory not found at %s. Cloning repository...", filepath.Join(sm.installPath, ServiceDirName))
+	} else if ok {
+		return nil
 	}
 
 	if err := sm.fileSystem.CloneRepo(sm.repoURL, filepath.Join(sm.installPath, ServiceDirName)); err != nil {
@@ -146,13 +172,13 @@ func (sm *ServiceManager) cloneRepoIfMissing() error {
 	return nil
 }
 
-func (sm *ServiceManager) initVolumes(ctx context.Context, project *types.Project) error {
+func (sm *ServiceManager) ensureVolumes(ctx context.Context, project *types.Project) error {
 	for name, vol := range project.Volumes {
-		if !vol.External.External {
+		if !vol.External {
 			return fmt.Errorf("volume %s is not marked as external, expected all volumes to be external", name)
 		}
 
-		bindLocation := filepath.Join(sm.storagePath, project.Name, name)
+		bindLocation := filepath.Join(sm.storagePath, "volumes", project.Name, name)
 		err := sm.dockerHandler.CreateVolume(ctx, name, bindLocation)
 		if err != nil {
 			return fmt.Errorf("failed to create volume %s: %w", name, err)

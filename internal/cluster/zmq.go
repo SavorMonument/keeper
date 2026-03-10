@@ -11,6 +11,8 @@ import (
 	"github.com/pebbe/zmq4"
 )
 
+const ReconnectMAXInterval = time.Second
+
 type ClusterEventsPublisher interface {
 	Start(ctx context.Context, heartbeatInterval time.Duration, nodeID int) chan<- *Event
 }
@@ -114,7 +116,7 @@ func NewZMQSubscriber(
 
 	// Configure reconnection backoff (e.g., start at 100ms, max 10s)
 	_ = subscriber.SetReconnectIvl(100 * time.Millisecond)
-	_ = subscriber.SetReconnectIvlMax(1 * time.Second)
+	_ = subscriber.SetReconnectIvlMax(ReconnectMAXInterval)
 	_ = subscriber.SetTcpKeepalive(1)
 	_ = subscriber.SetTcpKeepaliveIdle(30)
 

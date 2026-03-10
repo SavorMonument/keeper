@@ -54,9 +54,9 @@ elif [ "$1" == "deploy_fast" ]; then
   deploy_one_node() {
     local ip=$1
     ssh root@$ip "systemctl stop keeper"
-    scp "${SCRIPT_DIR}/../config.yml" root@$ip:/opt/cluster/
-    scp "${SCRIPT_DIR}/../bin/keeper" root@$ip:/opt/cluster/
-    ssh root@$ip "chmod +x /opt/cluster/keeper"
+    scp "${SCRIPT_DIR}/../config.yml" root@$ip:/opt/keeper/
+    scp "${SCRIPT_DIR}/../bin/keeper" root@$ip:/opt/keeper/
+    ssh root@$ip "chmod +x /opt/keeper"
     ssh root@$ip "systemctl start keeper"
   }
 
@@ -70,6 +70,8 @@ elif [ "$1" == "restart_all" ]; then
   for ip in $IPS; do
     ssh root@$ip "systemctl restart keeper" &
   done
+elif [ "$1" == "build" ]; then
+  build_go
 elif [ "$1" == "test" ]; then
    go test -count=1 "${SCRIPT_DIR}/../internal/cluster/..."
 else 
