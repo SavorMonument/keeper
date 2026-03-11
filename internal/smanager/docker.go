@@ -29,6 +29,30 @@ func composeFile(project *types.Project) string {
 	return filepath.Join(project.WorkingDir, "docker-compose.yml")
 }
 
+// writeTempComposeFile serializes the in-memory project config to a temporary
+// YAML file and returns its path. The caller is responsible for removing the
+// file when it is no longer needed.
+func writeTempComposeFile(project *types.Project) (string, error) {
+	data, err := project.MarshalYAML()
+	if err != nil {
+		return "", fmt.Errorf("marshal project %q to yaml: %w", project.Name, err)
+	}
+	f, err := os.CreateTemp("", "keeper-compose-*.yml")
+	if err != nil {
+		return "", fmt.Errorf("create temp compose file: %w", err)
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+		return "", fmt.Errorf("write temp compose file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(f.Name())
+		return "", fmt.Errorf("close temp compose file: %w", err)
+	}
+	return f.Name(), nil
+}
+
 // run executes a command with the given context, returning a wrapped error
 // that includes stderr output on failure.
 func (dh *dockerHandlerImpl) run(ctx context.Context, args ...string) error {
@@ -53,18 +77,34 @@ func (dh *dockerHandlerImpl) GetProject(composePath string) (*types.Project, err
 }
 
 // Up shells out to `docker compose up` to bring up all services in the project.
+// It writes the in-memory project config to a temporary file so that any
+// modifications made at runtime are reflected rather than the on-disk version.
 func (dh *dockerHandlerImpl) Up(ctx context.Context, project *types.Project) error {
+	tmpFile, err := writeTempComposeFile(project)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmpFile) }()
+
 	return dh.run(ctx,
-		"compose", "-f", composeFile(project), "-p", project.Name,
+		"compose", "-f", tmpFile, "-p", project.Name,
 		"up", "-d", "--remove-orphans", "--quiet-pull",
 	)
 }
 
 // Down shells out to `docker compose down` to stop and remove all containers
 // belonging to the project.
+// It writes the in-memory project config to a temporary file so that any
+// modifications made at runtime are reflected rather than the on-disk version.
 func (dh *dockerHandlerImpl) Down(ctx context.Context, project *types.Project) error {
+	tmpFile, err := writeTempComposeFile(project)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmpFile) }()
+
 	return dh.run(ctx,
-		"compose", "-f", composeFile(project), "-p", project.Name,
+		"compose", "-f", tmpFile, "-p", project.Name,
 		"down", "--remove-orphans",
 	)
 }

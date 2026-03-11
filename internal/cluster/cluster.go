@@ -15,6 +15,8 @@ import (
 	"keeper/internal/smanager"
 )
 
+const TraceLevel slog.Level = -6
+
 type ServiceManager interface {
 	StartServices() error
 	StopServices() error
@@ -210,6 +212,8 @@ func (c *Cluster) Start(ctx context.Context) error {
 	}
 	clusterEventCh := c.eventSubscriber.subscribe(ctx)
 
+	// Request the state of the other nodes at startup with a delay to allow for the zmq sockets to connect
+	// TODO: is there a better way? This is prone to issues if the sockets are not connected by the time the sleep runs out
 	go func() {
 		time.Sleep(ReconnectMAXInterval + 500*time.Millisecond)
 		c.sendRequestStates(outgoingEventCh)
@@ -223,13 +227,13 @@ func (c *Cluster) Start(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			if ctx.Err() != nil {
-				return fmt.Errorf("cluster stopped: %w", ctx.Err())
+				slog.Info("Context done, stopping cluster", "reason", ctx.Err())
 			}
 			return nil
 		case newState := <-gatewayStateChangeCh:
 			slog.Info("Received gateway state change", "isHealthy", newState)
 			c.nodes[c.thisNode].GatewayHealthy = newState
-			c.sendState(outgoingEventCh)
+			c.sendStateToNodes(outgoingEventCh)
 			c.checkIfThisNodeNeedsAStateChange(ctx, outgoingEventCh)
 		case event := <-clusterEventCh:
 			switch event.Type {
@@ -242,6 +246,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 				c.nodes[d.ID].GatewayHealthy = d.GatewayHealthy
 				c.nodes[d.ID].Role = d.Role
 				c.nodes[d.ID].LastHeartbeat = time.Now().Unix()
+
 				// In case of buffered events(after a transition), we want to do a node check only after we have all the latest states
 				// Sets the nodeCheck flag to trigger a node check after we have processed all buffered events
 				nodeCheck = true
@@ -259,7 +264,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 				}
 				c.nodes[d.ID].LastHeartbeat = d.Timestamp
 			case RequestStateEvent:
-				c.sendState(outgoingEventCh)
+				c.sendStateToNodes(outgoingEventCh)
 			}
 		case <-nodeCheckTicker.C:
 			nodeCheck = true
@@ -278,18 +283,20 @@ func (c *Cluster) stopServices(
 	outgoingEventCh chan<- *Event,
 ) {
 	thisNode := c.nodes[c.thisNode]
-	slog.Warn("This node is unhealthy, triggering failover", "node_id", thisNode.ID)
+	slog.Warn("Demoting this node to secondary", "node_id", thisNode.ID)
 
 	// _ = c.serviceManager.StopServices()
 	err := c.vipManager.DelVIP(thisNode.VipInterface, c.vip)
 	if err != nil {
 		slog.Error("Failed to remove VIP", "error", err)
+		return
 	}
 	// releaseVIP()
 	// detachDrbd()
 	// demoteToSecondary()
+
 	c.nodes[c.thisNode].Role = RoleSecondary
-	c.sendState(outgoingEventCh)
+	c.sendStateToNodes(outgoingEventCh)
 }
 
 func (c *Cluster) startServices(
@@ -299,7 +306,8 @@ func (c *Cluster) startServices(
 	thisNode := c.nodes[c.thisNode]
 	slog.Info("This node is now healthy and was secondary, promoting", "node_id", thisNode)
 	c.nodes[c.thisNode].Role = RolePrimary
-	c.sendState(outgoingEventCh)
+	c.sendStateToNodes(outgoingEventCh)
+
 	err := c.vipManager.AddVIP(thisNode.VipInterface, c.vip)
 	if err != nil {
 		slog.Error("Failed to add VIP", "error", err)
@@ -312,21 +320,13 @@ func (c *Cluster) startServices(
 	if err := c.serviceManager.Start(ctx); err != nil {
 		slog.Error("Failed to start services", "error", err)
 	}
-
-	// if thisNode.ShouldPromote() {
-	// 	promoteToPrimary()
-	// 	broadcastStateChange()
-	// 	attachDrbd()
-	// 	attachVIP()
-	// 	startServices()
-	// }
 }
 
 func (c *Cluster) checkIfThisNodeNeedsAStateChange(
 	ctx context.Context,
 	outgoingEventCh chan<- *Event,
 ) {
-	c.demoteUnreachableToUnknown()
+	c.setUnreachableNodesToUnknown()
 
 	if !c.quorumCheck() {
 		c.state = StateUnhealthy
@@ -334,7 +334,10 @@ func (c *Cluster) checkIfThisNodeNeedsAStateChange(
 		c.state = StateHealthy
 	}
 
-	slog.Debug("Checking for state change", "should_demote", c.shouldDemote(), "should_promote", c.shouldPromote())
+	slog.Log(ctx, TraceLevel,
+		"Checking for state change",
+		"should_demote", c.shouldDemote(),
+		"should_promote", c.shouldPromote())
 
 	if c.shouldDemote() {
 		c.stopServices(outgoingEventCh)
@@ -379,7 +382,7 @@ func (c *Cluster) shouldPromote() bool {
 	}
 	// If any other node is primary, we do not promote
 	for _, node := range c.nodes {
-		if node.Role == RolePrimary && node.isHealthy() {
+		if node.Role == RolePrimary {
 			return false
 		}
 	}
@@ -397,7 +400,7 @@ func (c *Cluster) shouldPromote() bool {
 	return false
 }
 
-func (c *Cluster) sendState(outgoingEventCh chan<- *Event) {
+func (c *Cluster) sendStateToNodes(outgoingEventCh chan<- *Event) {
 	stateEvent, err := NewNodeStateEvent(NodeStateEventData{
 		ID:             c.thisNode,
 		GatewayHealthy: c.nodes[c.thisNode].GatewayHealthy,
@@ -472,7 +475,7 @@ func (c *Cluster) quorumCheck() bool {
 	return false
 }
 
-func (c *Cluster) demoteUnreachableToUnknown() {
+func (c *Cluster) setUnreachableNodesToUnknown() {
 	for _, node := range c.nodes {
 		if !node.isReachable() {
 			node.Role = RoleUnknown

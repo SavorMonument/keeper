@@ -515,7 +515,7 @@ func TestCheckIfThisNodeNeedsAStateChange_Demotion(t *testing.T) {
 	setNodeUnhealthy(c.nodes[2])
 
 	outCh := make(chan *Event, 10)
-	c.checkIfThisNodeNeedsAStateChange(outCh)
+	c.checkIfThisNodeNeedsAStateChange(context.Background(), outCh)
 
 	// Verify: role changed to Secondary
 	if c.nodes[0].Role != RoleSecondary {
@@ -553,7 +553,7 @@ func TestCheckIfThisNodeNeedsAStateChange_Promotion(t *testing.T) {
 	setNodeUnhealthy(c.nodes[2])
 
 	outCh := make(chan *Event, 10)
-	c.checkIfThisNodeNeedsAStateChange(outCh)
+	c.checkIfThisNodeNeedsAStateChange(context.Background(), outCh)
 
 	// Verify: role changed to Primary
 	if c.nodes[0].Role != RolePrimary {
@@ -592,7 +592,7 @@ func TestCheckIfThisNodeNeedsAStateChange_NoChange(t *testing.T) {
 	setNodeUnhealthy(c.nodes[2])
 
 	outCh := make(chan *Event, 10)
-	c.checkIfThisNodeNeedsAStateChange(outCh)
+	c.checkIfThisNodeNeedsAStateChange(context.Background(), outCh)
 
 	// Verify: role unchanged
 	if c.nodes[0].Role != RoleSecondary {
@@ -627,7 +627,7 @@ func TestCheckIfThisNodeNeedsAStateChange_DemotesUnreachableToUnknown(t *testing
 	setNodeUnhealthy(c.nodes[2])
 
 	outCh := make(chan *Event, 10)
-	c.checkIfThisNodeNeedsAStateChange(outCh)
+	c.checkIfThisNodeNeedsAStateChange(context.Background(), outCh)
 
 	// Verify: unreachable nodes were demoted to RoleUnknown
 	if c.nodes[1].Role != RoleUnknown {
@@ -651,7 +651,7 @@ func TestSendState(t *testing.T) {
 	c.nodes[1].Role = RolePrimary
 
 	outCh := make(chan *Event, 10)
-	c.sendState(outCh)
+	c.sendStateToNodes(outCh)
 
 	if len(outCh) != 1 {
 		t.Fatalf("expected 1 event, got %d", len(outCh))
@@ -812,6 +812,7 @@ func TestNewClusterFromConfig(t *testing.T) {
 			HearthbeatIntervalSec int    `yaml:"heartbeat_interval_sec"`
 			IP                    string `yaml:"ip"`
 			StoragePath           string `yaml:"storage_path"`
+			ServiceRepoURL        string `yaml:"service_repo_url"`
 			GatewayAsWitness      bool   `yaml:"gateway_as_witness"`
 			ZMQStartPort          int    `yaml:"zmq_start_port"`
 		}{
@@ -821,10 +822,11 @@ func TestNewClusterFromConfig(t *testing.T) {
 			GatewayAsWitness:      true,
 			ZMQStartPort:          5000,
 		},
-		GatewayURI: "gw.example.com:443",
+		GatewayURI:  "gw.example.com:443",
+		InstallPath: "/opt/keeper",
 	}
 
-	c := NewClusterFromConfig(cfg)
+	c, _ := NewClusterFromConfig(cfg)
 
 	if len(c.nodes) != 2 {
 		t.Fatalf("nodes count = %d, want 2", len(c.nodes))
@@ -877,7 +879,7 @@ func TestDemoteUnreachableToUnknown(t *testing.T) {
 	c.nodes[2].LastHeartbeat = 0 // stale
 	c.nodes[2].Role = RoleSecondary
 
-	c.demoteUnreachableToUnknown()
+	c.setUnreachableNodesToUnknown()
 
 	if c.nodes[0].Role != RolePrimary {
 		t.Errorf("node 0 role = %v, want RolePrimary (still reachable)", c.nodes[0].Role)
