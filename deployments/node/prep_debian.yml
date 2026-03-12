@@ -7,6 +7,8 @@
   apt:
     name:
       - libzmq5
+      - btop
+      - xfsprogs
     update_cache: yes
 
 - name: Install Docker dependencies

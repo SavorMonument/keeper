@@ -2,9 +2,11 @@
 package vip
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
+	"syscall"
 
 	"github.com/mdlayher/arp"
 	"github.com/mdlayher/ethernet"
@@ -17,12 +19,19 @@ func DelVIP(ifaceName, vipAddr string) error {
 		return fmt.Errorf("interface %s not found: %w", ifaceName, err)
 	}
 
-	addr, err := netlink.ParseAddr(vipAddr + "/32") // e.g., "192.168.1.50/24"
+	addr, err := netlink.ParseAddr(vipAddr + "/32")
 	if err != nil {
 		return fmt.Errorf("invalid CIDR: %w", err)
 	}
 
-	return netlink.AddrDel(link, addr)
+	if err := netlink.AddrDel(link, addr); err != nil {
+		if errors.Is(err, syscall.EADDRNOTAVAIL) {
+			return nil
+		}
+		return err
+	}
+
+	return nil
 }
 
 func AddVIP(ifaceName, vipAddr string) error {
@@ -36,14 +45,23 @@ func AddVIP(ifaceName, vipAddr string) error {
 		return fmt.Errorf("invalid CIDR: %w", err)
 	}
 
-	// 1. Assign IP to interface
+	// Assign IP to interface
 	if err := netlink.AddrAdd(link, addr); err != nil {
-		return fmt.Errorf("failed to add IP: %w", err)
+		if !errors.Is(err, syscall.EEXIST) {
+			return fmt.Errorf("failed to add IP: %w", err)
+		}
 	}
 
-	// 2. Broadcast Gratuitous ARP
-	// We use netip for the ARP client's specific address format
-	ip, _ := netip.ParseAddr(addr.IP.String())
+	// Broadcast ARP
+	ip, err := netip.ParseAddr(addr.IP.String())
+	if err != nil {
+		return fmt.Errorf("invalid parsed VIP IP: %w", err)
+	}
+
+	if !ip.Is4() {
+		return nil
+	}
+
 	return sendGARP(ifaceName, ip)
 }
 

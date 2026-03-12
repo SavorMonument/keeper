@@ -1,212 +1,198 @@
-// Package smanager provides implementation for managing docker compose services.
 package smanager
 
 import (
 	"context"
 	"fmt"
 	"log/slog"
-	"path/filepath"
-	"reflect"
-	"strings"
-
-	"keeper/internal/mslice"
-
-	"github.com/compose-spec/compose-go/v2/types"
 )
 
-const ServiceDirName = "services"
-
-type fileSystem interface {
-	DirExists(path string) (bool, error)
-	ListDirectoriesFlat(path string) ([]string, error)
-	ListFiles(path string) ([]string, error)
-	ReadFile(path string) ([]byte, error)
-	CloneRepo(repoURL, destination string) error
-	PullRepo(repoPath string) error
+type DrbdManager interface {
+	PromoteToPrimary(resource string) error
+	DemoteToSecondary(resource string) error
 }
 
-type dockerHandler interface {
-	GetProject(composePath string) (*types.Project, error)
-	Up(ctx context.Context, project *types.Project) error
-	Down(ctx context.Context, project *types.Project) error
-	CreateVolume(ctx context.Context, volumeName, bindLocation string) error
-	PullProject(ctx context.Context, project *types.Project) error
+type FileSystem interface {
+	CreateDir(path string) error
+	Mount(ctx context.Context, src, dst string) error
+	Unmount(ctx context.Context, path string) error
+}
+
+type VIPManager interface {
+	AddVIP(ifaceName, vipAddr string) error
+	DelVIP(ifaceName, vipAddr string) error
 }
 
 type ServiceManager struct {
-	storagePath string
-	installPath string
-	repoURL     string
-	managedApps map[string]*types.Project
-	isStarted   bool
-
-	fileSystem    fileSystem
-	dockerHandler dockerHandler
+	vipInterface           string
+	vip                    string
+	drbdResource           string
+	drbdDevice             string
+	clusterStorageLocation string
+	vipManager             VIPManager
+	dockerServiceManager   *DockerServiceManager
+	drbdManager            DrbdManager
+	fileSystem             FileSystem
 }
 
 func NewServiceManager(
 	storagePath string,
 	installPath string,
 	repoURL string,
+	vipInterface string,
+	vip string,
+	drbdResource string,
+	drbdDevice string,
+	DrbdManager DrbdManager,
 ) (*ServiceManager, error) {
-	dh, err := newDockerHandlerImpl()
+	dsm, err := NewDockerServiceManager(storagePath, installPath, repoURL)
 	if err != nil {
-		return nil, fmt.Errorf("create docker handler: %w", err)
+		return nil, err
 	}
-	if storagePath == "" {
+
+	if vip == "" {
+		return nil, fmt.Errorf("VIP cannot be empty")
+	} else if vipInterface == "" {
+		return nil, fmt.Errorf("VIP interface cannot be empty")
+	} else if DrbdManager == nil {
+		return nil, fmt.Errorf("DRBD manager cannot be nil")
+	} else if drbdResource == "" {
+		return nil, fmt.Errorf("DRBD resource cannot be empty")
+	} else if storagePath == "" {
 		return nil, fmt.Errorf("storage path cannot be empty")
+	} else if drbdDevice == "" {
+		return nil, fmt.Errorf("DRBD device cannot be empty")
 	}
-	if installPath == "" {
-		return nil, fmt.Errorf("install path cannot be empty")
-	}
-	if !strings.HasPrefix(repoURL, "http") {
-		return nil, fmt.Errorf("invalid repository URL: %s", repoURL)
-	}
+
+	fileSystem := &fileSystemImpl{}
 	return &ServiceManager{
-		storagePath:   storagePath,
-		installPath:   installPath,
-		repoURL:       repoURL,
-		managedApps:   make(map[string]*types.Project),
-		fileSystem:    &fileSystemImpl{},
-		dockerHandler: dh,
+		vipManager:             &realVIPManager{},
+		vipInterface:           vipInterface,
+		vip:                    vip,
+		drbdResource:           drbdResource,
+		drbdDevice:             drbdDevice,
+		clusterStorageLocation: storagePath,
+		dockerServiceManager:   dsm,
+		drbdManager:            DrbdManager,
+		fileSystem:             fileSystem,
 	}, nil
 }
 
 func (sm *ServiceManager) Init(ctx context.Context) error {
-	if err := sm.cloneRepoIfMissing(); err != nil {
-		return fmt.Errorf("failed to initialize services repository: %w", err)
-	}
+	return sm.dockerServiceManager.Init(ctx)
+}
 
-	return sm.Update(ctx)
+func (sm *ServiceManager) tryRollBack(rollbackFuncs []func() error) {
+	slog.Warn("operation failed, rolling back changes")
+	for i := len(rollbackFuncs) - 1; i >= 0; i-- {
+		if err := rollbackFuncs[i](); err != nil {
+			// Log the error but continue rolling back
+			slog.Error("rollback failed, continuing...", "error", err)
+		}
+	}
 }
 
 func (sm *ServiceManager) Start(ctx context.Context) error {
-	for name, prj := range sm.managedApps {
-		if err := sm.upProject(ctx, prj); err != nil {
-			return fmt.Errorf("failed to start project %s: %w", name, err)
-		}
+	rollbackFuncs := []func() error{}
+
+	slog.Info("Starting services")
+	if err := sm.vipManager.AddVIP(sm.vipInterface, sm.vip); err != nil {
+		slog.Warn("Failed to add VIP", "error", err)
+		return err
 	}
-	sm.isStarted = true
+	slog.Info("VIP added successfully", "interface", sm.vipInterface, "vip", sm.vip)
+
+	rollbackFuncs = append(rollbackFuncs, func() error {
+		return sm.vipManager.DelVIP(sm.vipInterface, sm.vip)
+	})
+
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	if err := sm.drbdManager.PromoteToPrimary(sm.drbdResource); err != nil {
+		slog.Warn("Failed to promote DRBD to primary", "error", err)
+		sm.tryRollBack(rollbackFuncs)
+		return err
+	}
+	slog.Info("DRBD promoted to primary successfully", "resource", sm.drbdResource)
+
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	rollbackFuncs = append(rollbackFuncs, func() error {
+		return sm.drbdManager.DemoteToSecondary(sm.drbdResource)
+	})
+
+	if err := sm.fileSystem.Mount(ctx, sm.drbdDevice, sm.clusterStorageLocation); err != nil {
+		slog.Warn("Failed to mount cluster storage", "error", err)
+		sm.tryRollBack(rollbackFuncs)
+		return err
+	}
+	slog.Info("Cluster storage mounted successfully", "location", sm.clusterStorageLocation)
+
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	rollbackFuncs = append(rollbackFuncs, func() error {
+		return sm.fileSystem.Unmount(ctx, sm.clusterStorageLocation)
+	})
+
+	if err := sm.dockerServiceManager.Start(ctx); err != nil {
+		slog.Warn("Failed to start Docker services", "error", err)
+		sm.tryRollBack(rollbackFuncs)
+		return err
+	}
+	slog.Info("Docker services started successfully")
+
 	return nil
 }
 
 func (sm *ServiceManager) Stop(ctx context.Context) error {
-	for name, prj := range sm.managedApps {
-		if err := sm.downProject(ctx, prj); err != nil {
-			return fmt.Errorf("failed to stop project %s: %w", name, err)
-		}
+	slog.Info("Stopping services")
+
+	if err := sm.dockerServiceManager.Stop(ctx); err != nil {
+		return err
 	}
-	sm.isStarted = false
+
+	slog.Info("Docker services stopped successfully")
+
+	if err := sm.vipManager.DelVIP(sm.vipInterface, sm.vip); err != nil {
+		slog.Warn("Failed to remove VIP", "error", err)
+		return err
+	}
+
+	slog.Info("VIP removed successfully", "interface", sm.vipInterface, "vip", sm.vip)
+
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	if err := sm.fileSystem.Unmount(ctx, sm.drbdDevice); err != nil {
+		slog.Warn("Failed to unmount cluster storage", "error", err)
+		return err
+	}
+
+	slog.Info("Cluster storage unmounted successfully", "location", sm.clusterStorageLocation)
+
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	if err := sm.drbdManager.DemoteToSecondary(sm.drbdResource); err != nil {
+		slog.Warn("Failed to demote DRBD to secondary", "error", err)
+		return err
+	}
+
+	slog.Info("DRBD demoted to secondary successfully", "resource", sm.drbdResource)
+
 	return nil
 }
 
 func (sm *ServiceManager) Update(ctx context.Context) error {
-	// Pull the github repository
-	if err := sm.fileSystem.PullRepo(filepath.Join(sm.installPath, ServiceDirName)); err != nil {
-		return fmt.Errorf("failed to pull repository: %w", err)
-	}
-
-	// Read all the directory services listed in the repository
-	var apps []string
-	if a, err := sm.fileSystem.ListDirectoriesFlat(filepath.Join(sm.installPath, ServiceDirName)); err != nil {
-		return fmt.Errorf("failed to list service directories: %w", err)
-	} else {
-		apps = a
-	}
-
-	newApps := make(map[string]*types.Project)
-	for _, app := range apps {
-
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-
-		// Read project config(docker compose) from disk
-		project, err := sm.dockerHandler.GetProject(filepath.Join(sm.installPath, ServiceDirName, app))
-		if err != nil {
-			slog.Error("Failed to read project configuration", "app", app, "error", err)
-		}
-
-		// Create all missing volumes defined in the compose file
-		if err := sm.ensureVolumes(ctx, project); err != nil {
-			slog.Error("Failed to initialize volumes for project", "app", app, "error", err)
-		}
-
-		// Pull all compose images so they are ready
-		if err := sm.dockerHandler.PullProject(ctx, project); err != nil {
-			slog.Error("Failed to pull project images", "app", app, "error", err)
-		}
-		newApps[app] = project
-	}
-
-	if sm.isStarted {
-		// Stop apps that are no longer defined in the repository
-		excludedApps := mslice.MapDiff(sm.managedApps, newApps)
-		for name, prj := range excludedApps {
-			err := sm.downProject(ctx, prj)
-			if err != nil {
-				slog.Error("Failed to stop project", "app", name, "error", err)
-			}
-		}
-
-		newAndUpdatedApps := mslice.MapDiff(newApps, sm.managedApps)
-		for inBoth, value := range mslice.MapIntersection(newApps, sm.managedApps) {
-			if reflect.DeepEqual(value, sm.managedApps[inBoth]) {
-				newAndUpdatedApps[inBoth] = sm.managedApps[inBoth]
-			}
-		}
-
-		// Start new apps and apps with updated configuration
-		for name, prj := range newAndUpdatedApps {
-			if err := sm.upProject(ctx, prj); err != nil {
-				slog.Error("Failed to start project", "app", name, "error", err)
-			}
-		}
-	}
-	sm.managedApps = newApps
-
-	return nil
-}
-
-func (sm *ServiceManager) upProject(ctx context.Context, project *types.Project) error {
-	if err := sm.dockerHandler.Up(ctx, project); err != nil {
-		return fmt.Errorf("failed to up project %s: %w", project.Name, err)
-	}
-	return nil
-}
-
-func (sm *ServiceManager) downProject(ctx context.Context, project *types.Project) error {
-	if err := sm.dockerHandler.Down(ctx, project); err != nil {
-		return fmt.Errorf("failed to stop project %s: %w", project.Name, err)
-	}
-	return nil
-}
-
-func (sm *ServiceManager) cloneRepoIfMissing() error {
-	if ok, err := sm.fileSystem.DirExists(filepath.Join(sm.installPath, ServiceDirName)); err != nil {
-		return fmt.Errorf("failed to check directory: %w", err)
-	} else if ok {
-		return nil
-	}
-
-	if err := sm.fileSystem.CloneRepo(sm.repoURL, filepath.Join(sm.installPath, ServiceDirName)); err != nil {
-		return fmt.Errorf("failed to clone repository: %w", err)
-	}
-
-	return nil
-}
-
-func (sm *ServiceManager) ensureVolumes(ctx context.Context, project *types.Project) error {
-	for name, vol := range project.Volumes {
-		if !vol.External {
-			return fmt.Errorf("volume %s is not marked as external, expected all volumes to be external", name)
-		}
-
-		bindLocation := filepath.Join(sm.storagePath, "volumes", project.Name, name)
-		err := sm.dockerHandler.CreateVolume(ctx, name, bindLocation)
-		if err != nil {
-			return fmt.Errorf("failed to create volume %s: %w", name, err)
-		}
+	if err := sm.dockerServiceManager.Update(ctx); err != nil {
+		return err
 	}
 	return nil
 }

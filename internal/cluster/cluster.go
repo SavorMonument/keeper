@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"keeper/internal/config"
+	"keeper/internal/drbd"
 	"keeper/internal/health"
 	"keeper/internal/mslice"
 	"keeper/internal/smanager"
@@ -17,16 +18,44 @@ import (
 
 const TraceLevel slog.Level = -6
 
-type ServiceManager interface {
+type DrbdStatusGetter interface {
+	GetStatus(resource string) (*drbd.DRBDStatus, error)
+}
+
+type ClusterServiceManager interface {
 	StartServices() error
 	StopServices() error
 }
 
-// GatewayChecker checks connectivity to a gateway URI.
-type GatewayChecker func(uri string, timeout time.Duration) bool
-
 // InterfaceAddrFunc returns the list of network interface addresses.
 type InterfaceAddrFunc func() ([]net.Addr, error)
+
+func findThisNode(nodes []*Node, interfaceAddrs InterfaceAddrFunc) (int, error) {
+	addrs, err := interfaceAddrs()
+	if err != nil {
+		return -1, err
+	}
+
+	// Loop through all network interfaces and find the IP address of the current node
+	for _, address := range addrs {
+		if ipnet, ok := address.(*net.IPNet); ok {
+			if ipnet.IP.To4() != nil {
+				for idx, node := range nodes {
+					if node.IP == ipnet.IP.String() {
+						slog.Info("Indetified self node", "node_id", node.ID, "ip", node.IP)
+						return idx, nil
+					}
+				}
+			}
+		}
+	}
+
+	slog.Warn("Could not identify 'this' node in cluster")
+	return -1, ErrThisNodeNotFound
+}
+
+// GatewayChecker checks connectivity to a gateway URI.
+type GatewayChecker func(uri string, timeout time.Duration) bool
 
 type ServiceHandler interface {
 	Init(ctx context.Context) error
@@ -39,8 +68,10 @@ type Cluster struct {
 	debug          bool
 	nodes          []*Node
 	serviceManager ServiceHandler
+	drbdManager    DrbdStatusGetter
 	thisNode       int
 	state          State
+	checkState     chan struct{}
 
 	gatewayAsWitness  bool
 	heartbeatInterval time.Duration
@@ -48,11 +79,10 @@ type Cluster struct {
 	gatewayURI        string
 	vip               string
 	zmqStarPort       int
+	drbdResourceName  string
 
 	// Abstractions for testability
-	vipManager      VIPManager
 	gatewayChecker  GatewayChecker
-	interfaceAddrs  InterfaceAddrFunc
 	eventPublisher  ClusterEventsPublisher
 	eventSubscriber ClusterEventsSubscriber
 }
@@ -72,43 +102,69 @@ func NewClusterFromConfig(config *config.Config) (*Cluster, error) {
 
 	// Sanity checks
 	if len(nodes) < 2 {
-		return nil, fmt.Errorf("At least 2 nodes are required to form a cluster")
+		return nil, fmt.Errorf("at least 2 nodes are required to form a cluster")
 	} else if config.Cluster.StoragePath == "" {
-		return nil, fmt.Errorf("Storage path is required for cluster state")
+		return nil, fmt.Errorf("storage path is required for cluster state")
 	} else if config.GatewayURI == "" {
-		return nil, fmt.Errorf("Gateway URI is required for health checks")
+		return nil, fmt.Errorf("gateway URI is required for health checks")
 	} else if config.Cluster.IP == "" {
-		return nil, fmt.Errorf("Cluster VIP IP is required")
+		return nil, fmt.Errorf("cluster VIP IP is required")
 	} else if config.Cluster.ZMQStartPort == 0 {
-		return nil, fmt.Errorf("Cluster ZMQ start port is required")
+		return nil, fmt.Errorf("cluster ZMQ start port is required")
 	} else if config.Cluster.HearthbeatIntervalSec <= 0 {
-		return nil, fmt.Errorf("Cluster heartbeat interval must be greater than 0")
+		return nil, fmt.Errorf("cluster heartbeat interval must be greater than 0")
+	} else if config.Cluster.ServiceRepoURL == "" {
+		return nil, fmt.Errorf("cluster service repository URL is required")
+	} else if config.InstallPath == "" {
+		return nil, fmt.Errorf("install path is required")
+	} else if config.Cluster.StoragePath == "" {
+		return nil, fmt.Errorf("storage path is required")
+	} else if !config.Cluster.GatewayAsWitness && len(config.Nodes) < 3 {
+		return nil, fmt.Errorf("at least 3 nodes are required to form a cluster without gateway as witness")
+	} else if config.DRBD.ResourceName == "" {
+		return nil, fmt.Errorf("drbd resource name is required")
 	}
+
+	var thisNodeID int
+	if nid, err := findThisNode(nodes, net.InterfaceAddrs); err != nil {
+		return nil, fmt.Errorf("failed to find self node: %w", err)
+	} else {
+		thisNodeID = nid
+	}
+
+	drbdManager := drbd.DrbdService{}
 
 	serviceManager, err := smanager.NewServiceManager(
 		config.Cluster.StoragePath,
 		config.InstallPath,
 		config.Cluster.ServiceRepoURL,
+		config.Nodes[thisNodeID].VIPInterface,
+		config.Cluster.IP,
+		config.DRBD.ResourceName,
+		config.DRBD.Device,
+		&drbdManager,
 	)
 	if err != nil {
-		return nil, fmt.Errorf(fmt.Sprintf("Failed to initialize service manager: %v", err))
+		return nil, fmt.Errorf("failed to initialize service manager: %v", err)
 	}
 
 	return &Cluster{
 		debug:          config.Debug,
 		nodes:          nodes,
 		serviceManager: serviceManager,
+		drbdManager:    &drbdManager,
 		storagePath:    config.Cluster.StoragePath,
 		state:          StateUnknown,
+		thisNode:       thisNodeID,
+		checkState:     make(chan struct{}, 1),
 		// serviceManager: smanager.NewServiceManager(),
 		gatewayAsWitness:  config.Cluster.GatewayAsWitness,
 		heartbeatInterval: time.Duration(config.Cluster.HearthbeatIntervalSec) * time.Second,
 		gatewayURI:        config.GatewayURI,
 		vip:               config.Cluster.IP,
+		drbdResourceName:  config.DRBD.ResourceName,
 		zmqStarPort:       config.Cluster.ZMQStartPort,
-		vipManager:        &realVIPManager{},
 		gatewayChecker:    health.CheckTCPConn,
-		interfaceAddrs:    net.InterfaceAddrs,
 	}, nil
 }
 
@@ -134,6 +190,7 @@ func (c *Cluster) DumpClusterToDisk(path string) {
 			"vip_interface":   node.VipInterface,
 			"role":            node.Role.String(),
 			"gateway_healthy": node.GatewayHealthy,
+			"drbd_healthy":    node.DRBDHealthy,
 			"last_heartbeat":  node.LastHeartbeat,
 			"cpu_snapshot":    node.CPUSnapshot,
 			"mem_snapshot":    node.MemortySnapshot,
@@ -158,37 +215,9 @@ func (c *Cluster) DumpClusterToDisk(path string) {
 	}
 }
 
-func (c *Cluster) findThisNode() error {
-	addrs, err := c.interfaceAddrs()
-	if err != nil {
-		slog.Error("Failed to get network interfaces", "error", err)
-		return err
-	}
-
-	// Loop through all network interfaces and find the IP address of the current node
-	for _, address := range addrs {
-		if ipnet, ok := address.(*net.IPNet); ok {
-			if ipnet.IP.To4() != nil {
-				for idx, node := range c.nodes {
-					if node.IP == ipnet.IP.String() {
-						c.thisNode = idx
-						slog.Info("Indetified self node", "node_id", node.ID, "ip", node.IP)
-						return nil
-					}
-				}
-			}
-		}
-	}
-
-	slog.Warn("Could not identify 'this' node in cluster")
-	return ErrThisNodeNotFound
-}
-
 // Start is the main cluster loop
 func (c *Cluster) Start(ctx context.Context) error {
-	if err := c.findThisNode(); err != nil {
-		return fmt.Errorf("failed to find self node: %w", err)
-	}
+	slog.Info("Starting cluster")
 
 	if c.eventPublisher == nil {
 		zmqPublisher, err := NewZMQPublisher(c.nodes[c.thisNode].IP, c.zmqStarPort+c.thisNode)
@@ -200,8 +229,26 @@ func (c *Cluster) Start(ctx context.Context) error {
 
 	outgoingEventCh := c.eventPublisher.Start(ctx, c.heartbeatInterval, c.thisNode)
 
+	drbdStatusCh := make(chan bool)
+	startHealthCheck(
+		ctx,
+		drbdStatusCh,
+		func() bool {
+			status, err := c.drbdManager.GetStatus(c.drbdResourceName)
+			if err != nil {
+				slog.Error("Failed to get DRBD status", "error", err)
+				return false
+			}
+			return status.DiskState == "UpToDate"
+		}, 5, 2*time.Second)
+
 	gatewayStateChangeCh := make(chan bool)
-	go c.gatewayCheck(ctx, gatewayStateChangeCh)
+	startHealthCheck(
+		ctx,
+		gatewayStateChangeCh,
+		func() bool {
+			return c.gatewayChecker(c.gatewayURI, 5*time.Second)
+		}, 5, 5*time.Second)
 
 	if c.eventSubscriber == nil {
 		es, err := NewZMQSubscriber(c.nodes, c.thisNode, c.zmqStarPort)
@@ -220,7 +267,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 	}()
 	nodeCheckTicker := time.NewTicker(5 * time.Second)
 
-	nodeCheck := false
+	slog.Debug("Entering main cluster loop")
 	for {
 		c.nodes[c.thisNode].LastHeartbeat = time.Now().Unix()
 
@@ -234,44 +281,22 @@ func (c *Cluster) Start(ctx context.Context) error {
 			slog.Info("Received gateway state change", "isHealthy", newState)
 			c.nodes[c.thisNode].GatewayHealthy = newState
 			c.sendStateToNodes(outgoingEventCh)
-			c.checkIfThisNodeNeedsAStateChange(ctx, outgoingEventCh)
+			slog.Log(ctx, TraceLevel, "Sent state update after gateway state change")
+			c.setCheckState()
+		case newState := <-drbdStatusCh:
+			slog.Info("Received DRBD status change", "isHealthy", newState)
+			c.nodes[c.thisNode].DRBDHealthy = newState
+			c.sendStateToNodes(outgoingEventCh)
+			slog.Log(ctx, TraceLevel, "Sent state update after DRBD status change")
+			c.setCheckState()
 		case event := <-clusterEventCh:
-			switch event.Type {
-			case NodeStateEvent:
-				d, err := event.ParseNodeStateEventData()
-				if err != nil {
-					slog.Error("Failed to parse node state event", "error", err)
-					continue
-				}
-				c.nodes[d.ID].GatewayHealthy = d.GatewayHealthy
-				c.nodes[d.ID].Role = d.Role
-				c.nodes[d.ID].LastHeartbeat = time.Now().Unix()
-
-				// In case of buffered events(after a transition), we want to do a node check only after we have all the latest states
-				// Sets the nodeCheck flag to trigger a node check after we have processed all buffered events
-				nodeCheck = true
-				slog.Debug("Received node state",
-					"node", c.nodes[d.ID].Hostname,
-					"node_id", d.ID,
-					"gatewayHealthy", d.GatewayHealthy,
-					"role", d.Role.String(),
-				)
-			case HeartbeatEvent:
-				d, err := event.ParseHeartbeatEventData()
-				if err != nil {
-					slog.Error("Failed to parse heartbeat event", "error", err)
-					continue
-				}
-				c.nodes[d.ID].LastHeartbeat = d.Timestamp
-			case RequestStateEvent:
-				c.sendStateToNodes(outgoingEventCh)
-			}
+			c.processClusterEvents(ctx, event, outgoingEventCh)
 		case <-nodeCheckTicker.C:
-			nodeCheck = true
-		}
-		if len(clusterEventCh) == 0 && nodeCheck {
-			c.checkIfThisNodeNeedsAStateChange(ctx, outgoingEventCh)
-			nodeCheck = false
+			c.setCheckState()
+		case <-c.checkState:
+			if len(clusterEventCh) == 0 {
+				c.checkIfThisNodeNeedsAStateChange(ctx, outgoingEventCh)
+			}
 		}
 		if c.debug {
 			c.DumpClusterToDisk("./cluster_state.json")
@@ -279,24 +304,60 @@ func (c *Cluster) Start(ctx context.Context) error {
 	}
 }
 
+func (c *Cluster) setCheckState() {
+	select {
+	case c.checkState <- struct{}{}:
+	default:
+	}
+}
+
+func (c *Cluster) processClusterEvents(ctx context.Context, event *Event, outgoingEventCh chan<- *Event) {
+	switch event.Type {
+	case NodeStateEvent:
+		d, err := event.ParseNodeStateEventData()
+		if err != nil {
+			slog.Error("Failed to parse node state event", "error", err)
+			return
+		}
+		c.nodes[d.ID].GatewayHealthy = d.GatewayHealthy
+		c.nodes[d.ID].DRBDHealthy = d.DRBDHealthy
+		c.nodes[d.ID].Role = d.Role
+		c.nodes[d.ID].LastHeartbeat = time.Now().Unix()
+
+		slog.Debug("Received node state",
+			"node", c.nodes[d.ID].Hostname,
+			"node_id", d.ID,
+			"gatewayHealthy", d.GatewayHealthy,
+			"role", d.Role.String(),
+		)
+	case HeartbeatEvent:
+		d, err := event.ParseHeartbeatEventData()
+		if err != nil {
+			slog.Error("Failed to parse heartbeat event", "error", err)
+			return
+		}
+		c.nodes[d.ID].LastHeartbeat = d.Timestamp
+	case RequestStateEvent:
+		c.sendStateToNodes(outgoingEventCh)
+		slog.Log(ctx, TraceLevel, "Sent state update after receiving state request")
+	}
+}
+
 func (c *Cluster) stopServices(
+	ctx context.Context,
 	outgoingEventCh chan<- *Event,
 ) {
 	thisNode := c.nodes[c.thisNode]
 	slog.Warn("Demoting this node to secondary", "node_id", thisNode.ID)
 
-	// _ = c.serviceManager.StopServices()
-	err := c.vipManager.DelVIP(thisNode.VipInterface, c.vip)
-	if err != nil {
-		slog.Error("Failed to remove VIP", "error", err)
+	if err := c.serviceManager.Stop(ctx); err != nil {
+		slog.Error("Failed to stop services", "error", err)
 		return
 	}
-	// releaseVIP()
-	// detachDrbd()
-	// demoteToSecondary()
 
 	c.nodes[c.thisNode].Role = RoleSecondary
 	c.sendStateToNodes(outgoingEventCh)
+	slog.Log(ctx, TraceLevel, "Sent state update after demotion")
 }
 
 func (c *Cluster) startServices(
@@ -307,19 +368,22 @@ func (c *Cluster) startServices(
 	slog.Info("This node is now healthy and was secondary, promoting", "node_id", thisNode)
 	c.nodes[c.thisNode].Role = RolePrimary
 	c.sendStateToNodes(outgoingEventCh)
-
-	err := c.vipManager.AddVIP(thisNode.VipInterface, c.vip)
-	if err != nil {
-		slog.Error("Failed to add VIP", "error", err)
-	}
-
-	if err := c.serviceManager.Init(ctx); err != nil {
-		slog.Error("Failed to initialize services", "error", err)
-	}
+	slog.Log(ctx, TraceLevel, "Sent state update after promotion")
 
 	if err := c.serviceManager.Start(ctx); err != nil {
 		slog.Error("Failed to start services", "error", err)
+		c.nodes[c.thisNode].Role = RoleSecondary
+		c.sendStateToNodes(outgoingEventCh)
+		slog.Log(ctx, TraceLevel, "Sent state update after failed promotion")
 	}
+
+	// if err := c.serviceManager.Init(ctx); err != nil {
+	// 	slog.Error("Failed to initialize services", "error", err)
+	// }
+	//
+	// if err := c.serviceManager.Start(ctx); err != nil {
+	// 	slog.Error("Failed to start services", "error", err)
+	// }
 }
 
 func (c *Cluster) checkIfThisNodeNeedsAStateChange(
@@ -340,7 +404,7 @@ func (c *Cluster) checkIfThisNodeNeedsAStateChange(
 		"should_promote", c.shouldPromote())
 
 	if c.shouldDemote() {
-		c.stopServices(outgoingEventCh)
+		c.stopServices(ctx, outgoingEventCh)
 	} else if c.shouldPromote() {
 		c.startServices(ctx, outgoingEventCh)
 	}
@@ -404,6 +468,7 @@ func (c *Cluster) sendStateToNodes(outgoingEventCh chan<- *Event) {
 	stateEvent, err := NewNodeStateEvent(NodeStateEventData{
 		ID:             c.thisNode,
 		GatewayHealthy: c.nodes[c.thisNode].GatewayHealthy,
+		DRBDHealthy:    c.nodes[c.thisNode].DRBDHealthy,
 		Role:           c.nodes[c.thisNode].Role,
 	})
 	if err != nil {

@@ -25,7 +25,8 @@ func doneOnSigint(cancel context.CancelFunc) {
 func main() {
 	// Configure logging
 	handler := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
-		Level: slog.LevelDebug,
+		// Level: slog.LevelDebug,
+		Level: slog.Level(-10),
 	})
 	logger := slog.New(handler)
 	slog.SetDefault(logger)

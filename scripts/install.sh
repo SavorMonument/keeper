@@ -70,6 +70,11 @@ elif [ "$1" == "restart_all" ]; then
   for ip in $IPS; do
     ssh root@$ip "systemctl restart keeper" &
   done
+elif [ "$1" == "stop" ]; then
+  IPS=$(sed -n '/nodes:/,$p' config.yml | grep -oE '[0-9]{1,3}(\.[0-9]{1,3}){3}')
+  for ip in $IPS; do
+    ssh root@$ip "systemctl stop keeper" &
+  done
 elif [ "$1" == "build" ]; then
   build_go
 elif [ "$1" == "test" ]; then

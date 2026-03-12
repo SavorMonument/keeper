@@ -5,7 +5,9 @@
 
 - name: Install Docker dependencies
   yum:
-    name: yum-utils
+    name:
+      - yum-utils
+      - xfsprogs
     state: present
 
 - name: Add Docker Repository

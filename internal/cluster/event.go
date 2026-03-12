@@ -37,6 +37,7 @@ type Event struct {
 type NodeStateEventData struct {
 	ID             int  `json:"id"`
 	GatewayHealthy bool `json:"gatewayHealthy"`
+	DRBDHealthy    bool `json:"drbdHealthy"`
 	Role           Role `json:"role"`
 }
 
@@ -59,6 +60,7 @@ func NewNodeStateEvent(d NodeStateEventData) (*Event, error) {
 		Data: map[string]any{
 			"id":             d.ID,
 			"gatewayHealthy": d.GatewayHealthy,
+			"drbdHealthy":    d.DRBDHealthy,
 			"role":           int(d.Role),
 		},
 	}, nil
@@ -107,6 +109,11 @@ func (e *Event) ParseNodeStateEventData() (NodeStateEventData, error) {
 		return NodeStateEventData{}, fmt.Errorf("%w: field \"gatewayHealthy\": %v", ErrInvalidEventData, err)
 	}
 
+	drbd, err := mapBool(e.Data, "drbdHealthy")
+	if err != nil {
+		return NodeStateEventData{}, fmt.Errorf("%w: field \"drbdHealthy\": %v", ErrInvalidEventData, err)
+	}
+
 	roleInt, err := mapInt(e.Data, "role")
 	if err != nil {
 		return NodeStateEventData{}, fmt.Errorf("%w: field \"role\": %v", ErrInvalidEventData, err)
@@ -119,6 +126,7 @@ func (e *Event) ParseNodeStateEventData() (NodeStateEventData, error) {
 	return NodeStateEventData{
 		ID:             id,
 		GatewayHealthy: gw,
+		DRBDHealthy:    drbd,
 		Role:           role,
 	}, nil
 }

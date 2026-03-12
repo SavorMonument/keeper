@@ -161,8 +161,8 @@ func (m *mockDockerHandler) PullProject(ctx context.Context, project *types.Proj
 // ---------------------------------------------------------------------------
 
 // newTestSM returns a ServiceManager wired with controllable fakes.
-func newTestSM(fs *mockFileSystem, dh *mockDockerHandler) *ServiceManager {
-	return &ServiceManager{
+func newTestSM(fs *mockFileSystem, dh *mockDockerHandler) *DockerServiceManager {
+	return &DockerServiceManager{
 		installPath:   "/install",
 		storagePath:   "/storage",
 		repoURL:       "https://example.com/repo.git",

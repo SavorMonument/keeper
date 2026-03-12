@@ -35,7 +35,7 @@
       when: ansible_os_family == "Debian"
 
     - name: Run RedHat preparation
-      include_tasks: prep_redhat.yml
+      include_tasks: prep_rhel.yml
       when: ansible_os_family == "RedHat"
 
     - name: Ensure Docker is started and enabled
@@ -58,35 +58,82 @@
         mode: "0644"
       notify: Restart DRBD # Triggers a handler if the config changes
 
-    - name: Initialize DRBD metadata
-      command: drbdadm create-md --force {{ drbd_resource_name }}
-      register: md_result
-      failed_when: false # Ignore if already initialized
-      changed_when: "'initialized' in md_result.stdout"
-      notify: Restart DRBD # Triggers a handler if the config changes
+    - name: Check DRBD status before bootstrap
+      command: drbdadm status {{ drbd_resource_name }}
+      register: drbd_status_before
+      failed_when: false
+      changed_when: false
 
-    - name: Check current DRBD status
+    - name: Bring DRBD resource up when not active
+      command: drbdadm up {{ drbd_resource_name }}
+      register: drbd_up
+      failed_when: false
+      changed_when: false
+      when: drbd_status_before.rc != 0
+
+    - name: Initialize DRBD metadata when missing
+      command: drbdadm create-md --force {{ drbd_resource_name }}
+      register: md_create
+      changed_when: true
+      notify: Restart DRBD # Triggers a handler if the config changes
+      when:
+        - drbd_status_before.rc != 0
+        - drbd_up.rc != 0
+        - ((drbd_up.stderr | default('')) ~ ' ' ~ (drbd_up.stdout | default(''))) is search('(?i)(no valid meta data|meta[- ]?data.*(missing|not)|create-md)')
+
+    - name: Retry DRBD up after metadata creation
+      command: drbdadm up {{ drbd_resource_name }}
+      register: drbd_up_retry
+      failed_when: false
+      changed_when: false
+      when: md_create is changed
+
+    - name: Check DRBD status after bootstrap
       command: drbdadm status {{ drbd_resource_name }}
       register: drbd_status
       failed_when: false
       changed_when: false
 
-    - name: Up the DRBD resource if it is not active
-      command: drbdadm up cluster_storage
+    - name: Fail if DRBD resource is still not healthy
+      fail:
+        msg: >-
+          DRBD resource {{ drbd_resource_name }} is not healthy after bootstrap.
+          status_rc={{ drbd_status.rc }}
+          up_stderr={{ drbd_up.stderr | default('n/a') }}
+          retry_stderr={{ drbd_up_retry.stderr | default('n/a') }}
       when: drbd_status.rc != 0
 
-    - name: Check current DRBD status
-      command: drbdadm status {{ drbd_resource_name }}
-      register: drbd_status
+    - name: Check DRBD role
+      command: drbdadm role {{ drbd_resource_name }}
+      register: drbd_role
+      failed_when: false
       changed_when: false
 
-    - name: Promote to primary for initial sync
-      shell: |
-        drbdadm primary --force {{ drbd_resource_name }}
-        drbdadm secondary {{ drbd_resource_name }}
+    - name: Promote designated node to primary for initial sync
+      command: drbdadm primary --force {{ drbd_resource_name }}
       when:
         - is_primary | default(false)
         - "'Inconsistent' in drbd_status.stdout"
+        - drbd_role.stdout is not search('^Primary/')
+
+    - name: Check filesystem type on DRBD device
+      command: blkid -o value -s TYPE {{ drbd_device }}
+      register: drbd_fs
+      failed_when: false
+      changed_when: false
+
+    - name: Create XFS filesystem on DRBD device if missing
+      community.general.filesystem:
+        dev: "{{ drbd_device }}"
+        fstype: xfs
+      when:
+        - is_primary | default(false)
+        - drbd_fs.rc != 0 or drbd_fs.stdout | trim == ''
+
+    - name: Demote designated node back to secondary
+      command: drbdadm secondary {{ drbd_resource_name }}
+      when:
+        - is_primary | default(false)
 
   handlers:
     - name: Restart DRBD

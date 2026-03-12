@@ -1,9 +1,11 @@
 package smanager
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 
 	"github.com/go-git/go-git/v5"
@@ -88,6 +90,33 @@ func (fs *fileSystemImpl) PullRepo(repoPath string) error {
 	})
 	if err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
 		return fmt.Errorf("git pull in %q: %w", repoPath, err)
+	}
+	return nil
+}
+
+func (fs *fileSystemImpl) CreateDir(repoPath string) error {
+	err := os.MkdirAll(repoPath, 0o755)
+	if err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (fs *fileSystemImpl) Mount(ctx context.Context, src, dst string) error {
+	cmd := exec.CommandContext(ctx, "/bin/mount", src, dst)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("mount %q to %q: %w: %s", src, dst, err, string(out))
+	}
+	return nil
+}
+
+func (fs *fileSystemImpl) Unmount(ctx context.Context, path string) error {
+	cmd := exec.CommandContext(ctx, "/bin/umount", path)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("umount %q: %w: %s", path, err, string(out))
 	}
 	return nil
 }
