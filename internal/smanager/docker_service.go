@@ -125,6 +125,7 @@ func (sm *DockerServiceManager) Update(ctx context.Context) error {
 		project, err := sm.dockerHandler.GetProject(filepath.Join(sm.installPath, ServiceDirName, app))
 		if err != nil {
 			slog.Error("Failed to read project configuration", "app", app, "error", err)
+			continue
 		}
 
 		// Create all missing volumes defined in the compose file

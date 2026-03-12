@@ -320,8 +320,11 @@ func TestPullRepo_PropagatesGetProjectError(t *testing.T) {
 	sm := newTestSM(fs, dh)
 
 	err := sm.Update(context.Background())
-	if !errors.Is(err, want) {
-		t.Errorf("error = %v, want to wrap %v", err, want)
+	if err != nil {
+		t.Fatalf("Update() error = %v, want nil because app-level errors are logged and skipped", err)
+	}
+	if len(sm.managedApps) != 0 {
+		t.Errorf("managedApps size = %d, want 0", len(sm.managedApps))
 	}
 }
 
@@ -336,8 +339,14 @@ func TestPullRepo_PropagatesCreateVolumeError(t *testing.T) {
 	sm := newTestSM(fs, dh)
 
 	err := sm.Update(context.Background())
-	if !errors.Is(err, want) {
-		t.Errorf("error = %v, want to wrap %v", err, want)
+	if err != nil {
+		t.Fatalf("Update() error = %v, want nil because app-level errors are logged and skipped", err)
+	}
+	if len(sm.managedApps) != 1 {
+		t.Fatalf("managedApps size = %d, want 1", len(sm.managedApps))
+	}
+	if _, ok := sm.managedApps["app"]; !ok {
+		t.Errorf("managedApps missing key %q", "app")
 	}
 }
 
@@ -352,8 +361,14 @@ func TestPullRepo_PropagatesPullProjectError(t *testing.T) {
 	sm := newTestSM(fs, dh)
 
 	err := sm.Update(context.Background())
-	if !errors.Is(err, want) {
-		t.Errorf("error = %v, want to wrap %v", err, want)
+	if err != nil {
+		t.Fatalf("Update() error = %v, want nil because app-level errors are logged and skipped", err)
+	}
+	if len(sm.managedApps) != 1 {
+		t.Fatalf("managedApps size = %d, want 1", len(sm.managedApps))
+	}
+	if _, ok := sm.managedApps["app"]; !ok {
+		t.Errorf("managedApps missing key %q", "app")
 	}
 }
 

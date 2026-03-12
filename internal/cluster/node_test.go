@@ -24,6 +24,7 @@ func TestNode_isHealthy(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			n := &Node{
 				GatewayHealthy:      tt.gatewayHealthy,
+				DRBDHealthy:         tt.gatewayHealthy,
 				HearthbeatThreshold: threshold,
 			}
 			if tt.reachable {
