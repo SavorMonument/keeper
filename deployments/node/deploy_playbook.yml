@@ -29,6 +29,14 @@
         mode: "0644"
       notify: Restart keeper
 
+    - name: Copy templates directory
+      copy:
+        src: "../../templates/"
+        dest: "{{ deploy_location }}/"
+        owner: root
+        group: root
+        mode: "0644"
+
     - name: Deploy keeper systemd service
       template:
         src: templates/keeper.service.j2

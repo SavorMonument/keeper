@@ -86,6 +86,9 @@ func (sm *DockerServiceManager) Start(ctx context.Context) error {
 			return fmt.Errorf("failed to start project %s: %w", name, err)
 		}
 	}
+
+	sm.startNginx(ctx)
+
 	sm.isStarted = true
 	return nil
 }
@@ -210,4 +213,11 @@ func (sm *DockerServiceManager) ensureVolumes(ctx context.Context, project *type
 		}
 	}
 	return nil
+}
+
+func (sm *DockerServiceManager) startNginx(ctx context.Context) {
+
+	sm.dockerHandler.
+
+	panic("unimplemented")
 }

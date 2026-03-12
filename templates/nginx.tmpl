@@ -1,0 +1,17 @@
+name: nginx
+services:
+  nginx:
+    image: nginx:stable-alpine
+    container_name: nginx_server
+    ports:
+      - "{{ .cluster_ip }}:8080:80"
+    volumes:
+      - {{ .conf_path }}:/etc/nginx/nginx.conf:ro
+      - {{ .conf_d_path }}:/etc/nginx/conf.d:ro
+    restart: unless-stopped
+    networks:
+      - {{ .network_name }}
+
+networks:
+  backend:
+    driver: bridge

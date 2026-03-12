@@ -482,46 +482,6 @@ func (c *Cluster) sendRequestStates(outgoingEventCh chan<- *Event) {
 	outgoingEventCh <- NewRequestStateEvent()
 }
 
-func (c *Cluster) gatewayCheck(
-	ctx context.Context,
-	gatewayStateChangeCh chan<- bool,
-) {
-	checks := mslice.NewRollingSlice[bool](5)
-	gatewayStateCh := make(chan bool)
-	ticker := time.NewTicker(5 * time.Second)
-	curentState := StateUnknown
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case check := <-gatewayStateCh:
-			checks.Add(check)
-
-			if curentState == StateUnknown {
-				if checks.Count(true) >= 3 {
-					curentState = StateHealthy
-					gatewayStateChangeCh <- true
-				} else if checks.Count(false) >= 3 {
-					curentState = StateUnhealthy
-					gatewayStateChangeCh <- false
-				}
-			} else if curentState == StateHealthy && checks.Count(false) >= 3 {
-				curentState = StateUnhealthy
-				gatewayStateChangeCh <- false
-			} else if curentState == StateUnhealthy && checks.Count(true) >= 3 {
-				curentState = StateHealthy
-				gatewayStateChangeCh <- true
-			}
-
-		case <-ticker.C:
-			go func() {
-				gatewayStateCh <- c.gatewayChecker(c.gatewayURI, 5*time.Second)
-			}()
-		}
-	}
-}
-
 func (c *Cluster) quorumCheck() bool {
 	quorum := len(c.nodes) / 2
 	if !c.gatewayAsWitness {

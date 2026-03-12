@@ -24,14 +24,11 @@ func newDockerHandlerImpl() (*dockerHandlerImpl, error) {
 	return &dockerHandlerImpl{dockerBin: bin}, nil
 }
 
-// composeFile returns the path to the docker-compose.yml file for a project.
 func composeFile(project *types.Project) string {
 	return filepath.Join(project.WorkingDir, "docker-compose.yml")
 }
 
-// writeTempComposeFile serializes the in-memory project config to a temporary
-// YAML file and returns its path. The caller is responsible for removing the
-// file when it is no longer needed.
+// writeTempComposeFile serializes from in-memory to a temporary disk file
 func writeTempComposeFile(project *types.Project) (string, error) {
 	data, err := project.MarshalYAML()
 	if err != nil {
@@ -53,8 +50,6 @@ func writeTempComposeFile(project *types.Project) (string, error) {
 	return f.Name(), nil
 }
 
-// run executes a command with the given context, returning a wrapped error
-// that includes stderr output on failure.
 func (dh *dockerHandlerImpl) run(ctx context.Context, args ...string) error {
 	cmd := exec.CommandContext(ctx, dh.dockerBin, args...)
 	out, err := cmd.CombinedOutput()
@@ -64,8 +59,7 @@ func (dh *dockerHandlerImpl) run(ctx context.Context, args ...string) error {
 	return nil
 }
 
-// GetProject loads a compose project from the given directory. It expects a
-// docker-compose.yml file to be present there.
+// GetProject loads a compose project from the given directory. Expects a: 'docker-compose.yml'
 func (dh *dockerHandlerImpl) GetProject(composePath string) (*types.Project, error) {
 	config := types.ConfigDetails{
 		WorkingDir: composePath,
@@ -76,9 +70,7 @@ func (dh *dockerHandlerImpl) GetProject(composePath string) (*types.Project, err
 	return loader.LoadWithContext(context.Background(), config)
 }
 
-// Up shells out to `docker compose up` to bring up all services in the project.
-// It writes the in-memory project config to a temporary file so that any
-// modifications made at runtime are reflected rather than the on-disk version.
+// Up calls 'docker compose up'
 func (dh *dockerHandlerImpl) Up(ctx context.Context, project *types.Project) error {
 	tmpFile, err := writeTempComposeFile(project)
 	if err != nil {
@@ -92,10 +84,7 @@ func (dh *dockerHandlerImpl) Up(ctx context.Context, project *types.Project) err
 	)
 }
 
-// Down shells out to `docker compose down` to stop and remove all containers
-// belonging to the project.
-// It writes the in-memory project config to a temporary file so that any
-// modifications made at runtime are reflected rather than the on-disk version.
+// Down calls `docker compose down`
 func (dh *dockerHandlerImpl) Down(ctx context.Context, project *types.Project) error {
 	tmpFile, err := writeTempComposeFile(project)
 	if err != nil {
@@ -109,8 +98,7 @@ func (dh *dockerHandlerImpl) Down(ctx context.Context, project *types.Project) e
 	)
 }
 
-// CreateVolume creates a Docker named volume backed by a bind mount at
-// bindLocation. If the volume already exists the call is a no-op.
+// CreateVolume creates a Docker named volume
 func (dh *dockerHandlerImpl) CreateVolume(ctx context.Context, name, bindLocation string) error {
 	// Ensure the host directory exists.
 	if err := os.MkdirAll(bindLocation, 0o755); err != nil {
@@ -128,8 +116,7 @@ func (dh *dockerHandlerImpl) CreateVolume(ctx context.Context, name, bindLocatio
 	)
 }
 
-// PullProject shells out to `docker compose pull` to pull the latest images
-// for every service defined in the project.
+// PullProject calls `docker compose pull`
 func (dh *dockerHandlerImpl) PullProject(ctx context.Context, project *types.Project) error {
 	return dh.run(ctx,
 		"compose", "-f", composeFile(project), "-p", project.Name,

@@ -61,7 +61,18 @@ Keeper is cluster manager orchestrator for docker container based applications.
 - memory usage
 - CPU usage
 
-### Logic 
+### Web application flow
 
-Main loop
+- Deployment node creates CA certificate in bash
+- Ansible copies certificate to each node
 
+- DockerService creates nginx configs
+  - Create the nginx network at start
+  - Attach the nginx network to each service ?? Which one???
+  - Create nginx config from template deploy if missing
+  - Create generate and deploy certificates for each service
+  - Create nginx site config for each service from template and deploy if missing/changed
+  - All projects will require one service named 'web' and to be hosted on port 8080
+
+
+- DockerService creates a certificate for each service 
