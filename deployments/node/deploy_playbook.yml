@@ -32,10 +32,34 @@
     - name: Copy templates directory
       copy:
         src: "../../templates/"
-        dest: "{{ deploy_location }}/"
+        dest: "{{ deploy_location }}/templates"
         owner: root
         group: root
         mode: "0644"
+
+    - name: Ensure certs directory exists on node
+      file:
+        path: "{{ deploy_location }}/certs"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Copy CA certificate to node
+      copy:
+        src: "../../certs/ca.crt"
+        dest: "{{ deploy_location }}/certs/ca.crt"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Copy CA private key to node
+      copy:
+        src: "../../certs/ca.key"
+        dest: "{{ deploy_location }}/certs/ca.key"
+        owner: root
+        group: root
+        mode: "0600"
 
     - name: Deploy keeper systemd service
       template:

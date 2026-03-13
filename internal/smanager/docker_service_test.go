@@ -3,6 +3,7 @@ package smanager
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -19,6 +20,8 @@ type mockFileSystem struct {
 	listDirectoriesFlatFunc func(path string) ([]string, error)
 	listFilesFunc           func(path string) ([]string, error)
 	readFileFunc            func(path string) ([]byte, error)
+	writeFileFunc           func(path string, data []byte, perm os.FileMode) error
+	mkdirAllFunc            func(path string, perm os.FileMode) error
 	cloneRepoFunc           func(repoURL, destination string) error
 	pullRepoFunc            func(repoPath string) error
 }
@@ -49,6 +52,20 @@ func (m *mockFileSystem) ReadFile(path string) ([]byte, error) {
 		return m.readFileFunc(path)
 	}
 	return nil, nil
+}
+
+func (m *mockFileSystem) WriteFile(path string, data []byte, perm os.FileMode) error {
+	if m.writeFileFunc != nil {
+		return m.writeFileFunc(path, data, perm)
+	}
+	return nil
+}
+
+func (m *mockFileSystem) MkdirAll(path string, perm os.FileMode) error {
+	if m.mkdirAllFunc != nil {
+		return m.mkdirAllFunc(path, perm)
+	}
+	return nil
 }
 
 func (m *mockFileSystem) CloneRepo(repoURL, destination string) error {
@@ -88,11 +105,14 @@ networks:
 `
 
 type mockDockerHandler struct {
-	getProjectFunc   func(composePath string) (*types.Project, error)
-	upFunc           func(ctx context.Context, project *types.Project) error
-	downFunc         func(ctx context.Context, project *types.Project) error
-	createVolumeFunc func(ctx context.Context, volumeName, bindLocation string) error
-	pullProjectFunc  func(ctx context.Context, project *types.Project) error
+	getProjectFunc     func(composePath string) (*types.Project, error)
+	upFunc             func(ctx context.Context, project *types.Project) error
+	downFunc           func(ctx context.Context, project *types.Project) error
+	createVolumeFunc   func(ctx context.Context, volumeName, bindLocation string) error
+	pullProjectFunc    func(ctx context.Context, project *types.Project) error
+	networkExistsFunc  func(ctx context.Context, networkName string) (bool, error)
+	createNetworkFunc  func(ctx context.Context, networkName string) error
+	connectNetworkFunc func(ctx context.Context, networkName, containerName string) error
 
 	upCalls   []string
 	downCalls []string
@@ -156,6 +176,27 @@ func (m *mockDockerHandler) PullProject(ctx context.Context, project *types.Proj
 	return nil
 }
 
+func (m *mockDockerHandler) NetworkExists(ctx context.Context, networkName string) (bool, error) {
+	if m.networkExistsFunc != nil {
+		return m.networkExistsFunc(ctx, networkName)
+	}
+	return true, nil
+}
+
+func (m *mockDockerHandler) CreateNetwork(ctx context.Context, networkName string) error {
+	if m.createNetworkFunc != nil {
+		return m.createNetworkFunc(ctx, networkName)
+	}
+	return nil
+}
+
+func (m *mockDockerHandler) ConnectNetwork(ctx context.Context, networkName, containerName string) error {
+	if m.connectNetworkFunc != nil {
+		return m.connectNetworkFunc(ctx, networkName, containerName)
+	}
+	return nil
+}
+
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
@@ -166,6 +207,10 @@ func newTestSM(fs *mockFileSystem, dh *mockDockerHandler) *DockerServiceManager 
 		installPath:   "/install",
 		storagePath:   "/storage",
 		repoURL:       "https://example.com/repo.git",
+		clusterIP:     "192.168.1.100",
+		templatesPath: "/install/templates",
+		caCertPath:    "/install/certs/ca.crt",
+		caKeyPath:     "/install/certs/ca.key",
 		managedApps:   make(map[string]*types.Project),
 		fileSystem:    fs,
 		dockerHandler: dh,
@@ -531,8 +576,9 @@ func TestStart_UpsAllManagedApps(t *testing.T) {
 	if !sm.isStarted {
 		t.Error("isStarted should be true after Start()")
 	}
-	if len(dh.upCalls) != 2 {
-		t.Errorf("Up calls = %d, want 2", len(dh.upCalls))
+	// 2 app Up calls + 1 nginx Up call
+	if len(dh.upCalls) != 3 {
+		t.Errorf("Up calls = %d, want 3 (2 apps + 1 nginx)", len(dh.upCalls))
 	}
 }
 
@@ -564,8 +610,9 @@ func TestStop_DownsAllManagedApps(t *testing.T) {
 	if sm.isStarted {
 		t.Error("isStarted should be false after Stop()")
 	}
-	if len(dh.downCalls) != 2 {
-		t.Errorf("Down calls = %d, want 2", len(dh.downCalls))
+	// 2 app Down calls + 1 nginx Down call
+	if len(dh.downCalls) != 3 {
+		t.Errorf("Down calls = %d, want 3 (2 apps + 1 nginx)", len(dh.downCalls))
 	}
 }
 

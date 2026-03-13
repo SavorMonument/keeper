@@ -51,6 +51,14 @@ func (fs *fileSystemImpl) ReadFile(path string) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
+func (fs *fileSystemImpl) WriteFile(path string, data []byte) error {
+	return os.WriteFile(path, data, 0o644)
+}
+
+func (fs *fileSystemImpl) MkdirAll(path string) error {
+	return os.MkdirAll(path, 0o755)
+}
+
 func (fs *fileSystemImpl) DirExists(path string) (bool, error) {
 	info, err := os.Stat(path)
 	if os.IsNotExist(err) || errors.Is(err, os.ErrNotExist) {

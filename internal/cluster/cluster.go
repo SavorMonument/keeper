@@ -140,6 +140,7 @@ func NewClusterFromConfig(config *config.Config) (*Cluster, error) {
 		config.Cluster.ServiceRepoURL,
 		config.Nodes[thisNodeID].VIPInterface,
 		config.Cluster.IP,
+		config.Cluster.IP,
 		config.DRBD.ResourceName,
 		config.DRBD.Device,
 		&drbdManager,

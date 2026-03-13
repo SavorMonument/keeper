@@ -12,6 +12,35 @@ generate_invetory_file() {
   fi
 }
 
+generate_ca_cert() {
+  local CERTS_DIR="${REPO_DIR}/certs"
+  local CA_KEY="${CERTS_DIR}/ca.key"
+  local CA_CERT="${CERTS_DIR}/ca.crt"
+
+  if [ -f "${CA_KEY}" ] && [ -f "${CA_CERT}" ]; then
+    echo "CA certificate already exists, skipping generation."
+    return 0
+  fi
+
+  echo "Generating CA certificate..."
+  mkdir -p "${CERTS_DIR}"
+
+  openssl genrsa -out "${CA_KEY}" 4096
+  if [ $? -ne 0 ]; then
+    echo "Failed to generate CA private key"
+    exit 1
+  fi
+
+  openssl req -new -x509 -days 3650 -key "${CA_KEY}" -out "${CA_CERT}" \
+    -subj "/CN=Keeper CA/O=Keeper/C=US"
+  if [ $? -ne 0 ]; then
+    echo "Failed to generate CA certificate"
+    exit 1
+  fi
+
+  echo "CA certificate generated: ${CA_CERT}"
+}
+
 prep_os() {
   ansible-playbook\
     -i "${DEPLOYMENT_DIR}/inventory.yml"\
@@ -41,6 +70,7 @@ deploy_keeper() {
 
 if [ "$1" == "full" ]; then
   generate_invetory_file
+  generate_ca_cert
   prep_os
   build_go
   deploy_keeper

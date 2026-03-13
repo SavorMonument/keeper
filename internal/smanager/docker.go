@@ -123,3 +123,26 @@ func (dh *dockerHandlerImpl) PullProject(ctx context.Context, project *types.Pro
 		"pull", "--quiet",
 	)
 }
+
+// NetworkExists reports whether a Docker network with the given name exists.
+func (dh *dockerHandlerImpl) NetworkExists(ctx context.Context, networkName string) (bool, error) {
+	cmd := exec.CommandContext(ctx, dh.dockerBin,
+		"network", "inspect", networkName, "--format", "{{.Name}}",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		// docker network inspect exits non-zero when the network is not found.
+		return false, nil
+	}
+	return strings.TrimSpace(string(out)) == networkName, nil
+}
+
+// CreateNetwork creates a Docker bridge network with the given name.
+func (dh *dockerHandlerImpl) CreateNetwork(ctx context.Context, networkName string) error {
+	return dh.run(ctx, "network", "create", "--driver", "bridge", networkName)
+}
+
+// ConnectNetwork attaches a running container to a network.
+func (dh *dockerHandlerImpl) ConnectNetwork(ctx context.Context, networkName, containerName string) error {
+	return dh.run(ctx, "network", "connect", networkName, containerName)
+}

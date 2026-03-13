@@ -40,11 +40,12 @@ func NewServiceManager(
 	repoURL string,
 	vipInterface string,
 	vip string,
+	clusterIP string,
 	drbdResource string,
 	drbdDevice string,
 	DrbdManager DrbdManager,
 ) (*ServiceManager, error) {
-	dsm, err := NewDockerServiceManager(storagePath, installPath, repoURL)
+	dsm, err := NewDockerServiceManager(storagePath, installPath, repoURL, clusterIP)
 	if err != nil {
 		return nil, err
 	}

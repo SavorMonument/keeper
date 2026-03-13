@@ -4,14 +4,16 @@ services:
     image: nginx:stable-alpine
     container_name: nginx_server
     ports:
-      - "{{ .cluster_ip }}:8080:80"
+      - "{{ .cluster_ip }}:80:80"
+      - "{{ .cluster_ip }}:443:443"
     volumes:
       - {{ .conf_path }}:/etc/nginx/nginx.conf:ro
       - {{ .conf_d_path }}:/etc/nginx/conf.d:ro
+      - {{ .certs_path }}:/etc/nginx/certs:ro
     restart: unless-stopped
     networks:
       - {{ .network_name }}
 
 networks:
-  backend:
-    driver: bridge
+  {{ .network_name }}:
+    external: true
