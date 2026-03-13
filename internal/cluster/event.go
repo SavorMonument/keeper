@@ -5,6 +5,24 @@ import (
 	"fmt"
 )
 
+type ExternalCommand int
+
+const (
+	ForceUnhleathyECommand      ExternalCommand = iota
+	ForceUnhleathyClearECommand ExternalCommand = iota
+)
+
+func (c ExternalCommand) String() string {
+	switch c {
+	case ForceUnhleathyECommand:
+		return "ForceUnhealthy"
+	case ForceUnhleathyClearECommand:
+		return "ForceUnhealthyClear"
+	default:
+		return "UnknownExternalCommand"
+	}
+}
+
 type EventType int
 
 var ErrInvalidEventData = fmt.Errorf("invalid event data")
@@ -13,6 +31,7 @@ const (
 	NodeStateEvent EventType = iota
 	HeartbeatEvent
 	RequestStateEvent
+	ExtenalCommandEvent
 )
 
 func (et EventType) String() string {
@@ -23,6 +42,8 @@ func (et EventType) String() string {
 		return "Heartbeat"
 	case RequestStateEvent:
 		return "RequestState"
+	case ExtenalCommandEvent:
+		return "ExternalCommand"
 	default:
 		return "UnknownEventType"
 	}
@@ -35,10 +56,11 @@ type Event struct {
 
 // NodeStateEventData is the typed payload for NodeStateEvent.
 type NodeStateEventData struct {
-	ID             int  `json:"id"`
-	GatewayHealthy bool `json:"gatewayHealthy"`
-	DRBDHealthy    bool `json:"drbdHealthy"`
-	Role           Role `json:"role"`
+	ID              int  `json:"id"`
+	GatewayHealthy  bool `json:"gatewayHealthy"`
+	DRBDHealthy     bool `json:"drbdHealthy"`
+	ForcedUnhealthy bool `json:"forcedUnhealthy"`
+	Role            Role `json:"role"`
 }
 
 // HeartbeatEventData is the typed payload for HeartbeatEvent.
@@ -47,23 +69,39 @@ type HeartbeatEventData struct {
 	Timestamp int64 `json:"timestamp"`
 }
 
-// NewNodeStateEvent builds an Event from typed NodeStateEventData.
-func NewNodeStateEvent(d NodeStateEventData) (*Event, error) {
+type ExternalCommandEventData struct {
+	ID      int             `json:"id"`
+	Command ExternalCommand `json:"command"`
+}
+
+func NewExternalCommandEvent(d ExternalCommandEventData) (*Event, error) {
 	if d.ID < 0 {
 		return nil, fmt.Errorf("%w: node id must be >= 0, got %d", ErrInvalidEventData, d.ID)
 	}
-	if !isValidRole(d.Role) {
-		return nil, fmt.Errorf("%w: invalid role %d", ErrInvalidEventData, d.Role)
+	if !isValidExternalCommand(d.Command) {
+		return nil, fmt.Errorf("%w: invalid external command %d", ErrInvalidEventData, d.Command)
 	}
+
+	return &Event{
+		Type: ExtenalCommandEvent,
+		Data: map[string]any{
+			"id":      d.ID,
+			"command": int(d.Command),
+		},
+	}, nil
+}
+
+func NewNodeStateEvent(node *Node) *Event {
 	return &Event{
 		Type: NodeStateEvent,
 		Data: map[string]any{
-			"id":             d.ID,
-			"gatewayHealthy": d.GatewayHealthy,
-			"drbdHealthy":    d.DRBDHealthy,
-			"role":           int(d.Role),
+			"id":              node.ID,
+			"gatewayHealthy":  node.GatewayHealthy,
+			"drbdHealthy":     node.DRBDHealthy,
+			"forcedUnhealthy": node.ForceUnhealthy,
+			"role":            int(node.Role),
 		},
-	}, nil
+	}
 }
 
 // NewHeartbeatEvent builds an Event from typed HeartbeatEventData.
@@ -114,6 +152,11 @@ func (e *Event) ParseNodeStateEventData() (NodeStateEventData, error) {
 		return NodeStateEventData{}, fmt.Errorf("%w: field \"drbdHealthy\": %v", ErrInvalidEventData, err)
 	}
 
+	forcedUnhealthy, err := mapBool(e.Data, "forcedUnhealthy")
+	if err != nil {
+		return NodeStateEventData{}, fmt.Errorf("%w: field \"forcedUnhealthy\": %v", ErrInvalidEventData, err)
+	}
+
 	roleInt, err := mapInt(e.Data, "role")
 	if err != nil {
 		return NodeStateEventData{}, fmt.Errorf("%w: field \"role\": %v", ErrInvalidEventData, err)
@@ -124,10 +167,11 @@ func (e *Event) ParseNodeStateEventData() (NodeStateEventData, error) {
 	}
 
 	return NodeStateEventData{
-		ID:             id,
-		GatewayHealthy: gw,
-		DRBDHealthy:    drbd,
-		Role:           role,
+		ID:              id,
+		GatewayHealthy:  gw,
+		DRBDHealthy:     drbd,
+		ForcedUnhealthy: forcedUnhealthy,
+		Role:            role,
 	}, nil
 }
 
@@ -159,8 +203,43 @@ func (e *Event) ParseHeartbeatEventData() (HeartbeatEventData, error) {
 	}, nil
 }
 
+func (e *Event) ParseExternalCommandEventData() (ExternalCommandEventData, error) {
+	if e.Type != ExtenalCommandEvent {
+		return ExternalCommandEventData{}, fmt.Errorf(
+			"%w: expected event type %v, got %v",
+			ErrInvalidEventData, ExtenalCommandEvent, e.Type,
+		)
+	}
+
+	id, err := mapInt(e.Data, "id")
+	if err != nil {
+		return ExternalCommandEventData{}, fmt.Errorf("%w: field \"id\": %v", ErrInvalidEventData, err)
+	}
+	if id < 0 {
+		return ExternalCommandEventData{}, fmt.Errorf("%w: node id must be >= 0, got %d", ErrInvalidEventData, id)
+	}
+
+	cmdInt, err := mapInt(e.Data, "command")
+	if err != nil {
+		return ExternalCommandEventData{}, fmt.Errorf("%w: field \"command\": %v", ErrInvalidEventData, err)
+	}
+	cmd := ExternalCommand(cmdInt)
+	if !isValidExternalCommand(cmd) {
+		return ExternalCommandEventData{}, fmt.Errorf("%w: invalid external command %d", ErrInvalidEventData, cmdInt)
+	}
+
+	return ExternalCommandEventData{
+		ID:      id,
+		Command: cmd,
+	}, nil
+}
+
 func isValidRole(r Role) bool {
 	return r >= RoleUnknown && r <= RoleWitness
+}
+
+func isValidExternalCommand(c ExternalCommand) bool {
+	return c >= ForceUnhleathyECommand && c <= ForceUnhleathyClearECommand
 }
 
 // extract an int from a json map

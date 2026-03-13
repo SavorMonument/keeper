@@ -50,3 +50,22 @@ func startHealthCheck(
 		}
 	}()
 }
+
+func startStateHearthbeat(
+	ctx context.Context,
+	node *Node,
+	outgoingEventCh chan<- *Event,
+) {
+	ticker := time.NewTicker(5 * time.Second)
+
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				outgoingEventCh <- NewNodeStateEvent(node)
+			}
+		}
+	}()
+}

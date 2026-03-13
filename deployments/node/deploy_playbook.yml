@@ -20,6 +20,14 @@
         mode: "0755"
       notify: Restart keeper
 
+    - name: Copy keeperadm binary
+      copy:
+        src: "../../bin/keeperadm"
+        dest: "/usr/bin/keeperadm"
+        owner: root
+        group: root
+        mode: "0755"
+
     - name: Copy config file
       copy:
         src: "../../config.yml"

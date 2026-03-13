@@ -149,6 +149,10 @@ func NewClusterFromConfig(config *config.Config) (*Cluster, error) {
 		return nil, fmt.Errorf("failed to initialize service manager: %v", err)
 	}
 
+	if err := serviceManager.Init(context.Background()); err != nil {
+		return nil, fmt.Errorf("failed to initialize services: %v", err)
+	}
+
 	return &Cluster{
 		debug:          config.Debug,
 		nodes:          nodes,
@@ -185,18 +189,19 @@ func (c *Cluster) DumpClusterToDisk(path string) {
 	nodes := make([]map[string]any, len(c.nodes))
 	for i, node := range c.nodes {
 		nodes[i] = map[string]any{
-			"id":              node.ID,
-			"hostname":        node.Hostname,
-			"ip":              node.IP,
-			"vip_interface":   node.VipInterface,
-			"role":            node.Role.String(),
-			"gateway_healthy": node.GatewayHealthy,
-			"drbd_healthy":    node.DRBDHealthy,
-			"last_heartbeat":  node.LastHeartbeat,
-			"cpu_snapshot":    node.CPUSnapshot,
-			"mem_snapshot":    node.MemortySnapshot,
-			"disk_snapshot":   node.DiskSnapshots,
-			"is_healthy":      node.isHealthy(),
+			"id":                 node.ID,
+			"hostname":           node.Hostname,
+			"ip":                 node.IP,
+			"vip_interface":      node.VipInterface,
+			"role":               node.Role.String(),
+			"gateway_healthy":    node.GatewayHealthy,
+			"drbd_healthy":       node.DRBDHealthy,
+			"last_heartbeat":     node.LastHeartbeat,
+			"cpu_snapshot":       node.CPUSnapshot,
+			"mem_snapshot":       node.MemortySnapshot,
+			"disk_snapshot":      node.DiskSnapshots,
+			"is_healthy":         node.isHealthy(),
+			"is_force_unhealthy": node.ForceUnhealthy,
 		}
 	}
 
@@ -260,8 +265,8 @@ func (c *Cluster) Start(ctx context.Context) error {
 	}
 	clusterEventCh := c.eventSubscriber.subscribe(ctx)
 
-	// Request the state of the other nodes at startup with a delay to allow for the zmq sockets to connect
-	// TODO: is there a better way? This is prone to issues if the sockets are not connected by the time the sleep runs out
+	startStateHearthbeat(ctx, c.nodes[c.thisNode], outgoingEventCh)
+
 	go func() {
 		time.Sleep(ReconnectMAXInterval + 500*time.Millisecond)
 		c.sendRequestStates(outgoingEventCh)
@@ -323,6 +328,7 @@ func (c *Cluster) processClusterEvents(ctx context.Context, event *Event, outgoi
 		c.nodes[d.ID].GatewayHealthy = d.GatewayHealthy
 		c.nodes[d.ID].DRBDHealthy = d.DRBDHealthy
 		c.nodes[d.ID].Role = d.Role
+		c.nodes[d.ID].ForceUnhealthy = d.ForcedUnhealthy
 		c.nodes[d.ID].LastHeartbeat = time.Now().Unix()
 
 		slog.Debug("Received node state",
@@ -331,16 +337,26 @@ func (c *Cluster) processClusterEvents(ctx context.Context, event *Event, outgoi
 			"gatewayHealthy", d.GatewayHealthy,
 			"role", d.Role.String(),
 		)
-	case HeartbeatEvent:
-		d, err := event.ParseHeartbeatEventData()
-		if err != nil {
-			slog.Error("Failed to parse heartbeat event", "error", err)
-			return
-		}
-		c.nodes[d.ID].LastHeartbeat = d.Timestamp
 	case RequestStateEvent:
 		c.sendStateToNodes(outgoingEventCh)
 		slog.Log(ctx, TraceLevel, "Sent state update after receiving state request")
+	case ExtenalCommandEvent:
+		d, err := event.ParseExternalCommandEventData()
+		if err != nil {
+			slog.Error("Failed to parse cluster command event", "error", err)
+			return
+		}
+		slog.Info("Received cluster command", "command", d.Command)
+		switch d.Command {
+		case ForceUnhleathyECommand:
+			c.nodes[c.thisNode].ForceUnhealthy = true
+			c.sendStateToNodes(outgoingEventCh)
+		case ForceUnhleathyClearECommand:
+			c.nodes[c.thisNode].ForceUnhealthy = false
+			c.sendStateToNodes(outgoingEventCh)
+		default:
+			slog.Warn("Received unknown cluster command", "command", d.Command)
+		}
 	}
 }
 
@@ -452,8 +468,8 @@ func (c *Cluster) shouldPromote() bool {
 		}
 	}
 
-	// If we find a node that is healthy and has higher priority, we do not promote
 	for idx, node := range c.nodes {
+		// If we find a node that is healthy and has higher priority, we do not promote
 		if node.isHealthy() && idx != c.thisNode {
 			return false
 		}
@@ -466,17 +482,7 @@ func (c *Cluster) shouldPromote() bool {
 }
 
 func (c *Cluster) sendStateToNodes(outgoingEventCh chan<- *Event) {
-	stateEvent, err := NewNodeStateEvent(NodeStateEventData{
-		ID:             c.thisNode,
-		GatewayHealthy: c.nodes[c.thisNode].GatewayHealthy,
-		DRBDHealthy:    c.nodes[c.thisNode].DRBDHealthy,
-		Role:           c.nodes[c.thisNode].Role,
-	})
-	if err != nil {
-		slog.Error("Failed to construct node state event", "error", err)
-		return
-	}
-	outgoingEventCh <- stateEvent
+	outgoingEventCh <- NewNodeStateEvent(c.nodes[c.thisNode])
 }
 
 func (c *Cluster) sendRequestStates(outgoingEventCh chan<- *Event) {

@@ -509,3 +509,46 @@ func TestStart_ProcessesRequestStateEvent(t *testing.T) {
 		t.Error("expected at least one event published in response to RequestState")
 	}
 }
+
+func TestStart_ProcessesExternalCommandEvent(t *testing.T) {
+	c := newTestCluster(3, 0)
+	c.eventPublisher = newFakePublisher()
+	c.eventSubscriber = &fakeSubscriber{events: []*Event{{
+		Type: ExtenalCommandEvent,
+		Data: map[string]any{
+			"id":      json.Number("0"),
+			"command": json.Number(fmt.Sprintf("%d", ForceUnhleathyECommand)),
+		},
+	}}}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	_ = c.Start(ctx)
+
+	if !c.nodes[0].ForceUnhealthy {
+		t.Error("node 0 ForceUnhealthy should be true after external command event")
+	}
+}
+
+func TestStart_ProcessesExternalCommandClearEvent(t *testing.T) {
+	c := newTestCluster(3, 0)
+	c.nodes[0].ForceUnhealthy = true
+	c.eventPublisher = newFakePublisher()
+	c.eventSubscriber = &fakeSubscriber{events: []*Event{{
+		Type: ExtenalCommandEvent,
+		Data: map[string]any{
+			"id":      json.Number("0"),
+			"command": json.Number(fmt.Sprintf("%d", ForceUnhleathyClearECommand)),
+		},
+	}}}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	_ = c.Start(ctx)
+
+	if c.nodes[0].ForceUnhealthy {
+		t.Error("node 0 ForceUnhealthy should be false after external clear command event")
+	}
+}

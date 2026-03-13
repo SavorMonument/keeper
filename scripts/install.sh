@@ -50,16 +50,24 @@ prep_os() {
 }
 
 build_go() {
-  echo "Building keeper binary..."
-  mkdir -p "${REPO_DIR}/bin"
-  GOOS=linux GOARCH=amd64 go build \
-    -o "${REPO_DIR}/bin/keeper" \
-    "${REPO_DIR}/cmd/keeper"
-  if [ $? -ne 0 ]; then
-    echo "Failed to build keeper binary"
-    exit 1
-  fi
-  echo "Build complete: bin/keeper"
+	 echo "Building keeper binaries..."
+	 mkdir -p "${REPO_DIR}/bin"
+	 GOOS=linux GOARCH=amd64 go build \
+	   -o "${REPO_DIR}/bin/keeper" \
+	   "${REPO_DIR}/cmd/keeper"
+	 if [ $? -ne 0 ]; then
+	   echo "Failed to build keeper binary"
+	   exit 1
+	 fi
+
+	 GOOS=linux GOARCH=amd64 go build \
+	   -o "${REPO_DIR}/bin/keeperadm" \
+	   "${REPO_DIR}/cmd/keeperadm"
+	 if [ $? -ne 0 ]; then
+	   echo "Failed to build keeperadm binary"
+	   exit 1
+	 fi
+	 echo "Build complete: bin/keeper and bin/keeperadm"
 }
 
 deploy_keeper() {
@@ -86,7 +94,9 @@ elif [ "$1" == "deploy_fast" ]; then
     ssh root@$ip "systemctl stop keeper"
     scp "${SCRIPT_DIR}/../config.yml" root@$ip:/opt/keeper/
     scp "${SCRIPT_DIR}/../bin/keeper" root@$ip:/opt/keeper/
+    scp "${SCRIPT_DIR}/../bin/keeperadm" root@$ip:/usr/bin/keeperadm
     ssh root@$ip "chmod +x /opt/keeper"
+    ssh root@$ip "chmod +x /usr/bin/keeperadm"
     ssh root@$ip "systemctl start keeper"
   }
 
@@ -110,5 +120,5 @@ elif [ "$1" == "build" ]; then
 elif [ "$1" == "test" ]; then
    go test -count=1 "${SCRIPT_DIR}/../internal/cluster/..."
 else 
-  echo "Usage: $0 full|deploy|test"
+  echo "Usage: $0 full|deploy|deploy_fast|restart_all|stop|build|test"
 fi

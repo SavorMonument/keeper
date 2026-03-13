@@ -223,11 +223,13 @@ func (sm *DockerServiceManager) cloneRepoIfMissing() error {
 	if ok, err := sm.fileSystem.DirExists(filepath.Join(sm.installPath, ServiceDirName)); err != nil {
 		return fmt.Errorf("failed to check directory: %w", err)
 	} else if ok {
-		return nil
-	}
-
-	if err := sm.fileSystem.CloneRepo(sm.repoURL, filepath.Join(sm.installPath, ServiceDirName)); err != nil {
-		return fmt.Errorf("failed to clone repository: %w", err)
+		if err := sm.fileSystem.PullRepo(filepath.Join(sm.installPath, ServiceDirName)); err != nil {
+			return fmt.Errorf("failed to pull repository: %w", err)
+		}
+	} else {
+		if err := sm.fileSystem.CloneRepo(sm.repoURL, filepath.Join(sm.installPath, ServiceDirName)); err != nil {
+			return fmt.Errorf("failed to clone repository: %w", err)
+		}
 	}
 
 	return nil

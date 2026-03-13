@@ -79,6 +79,11 @@ func NewServiceManager(
 }
 
 func (sm *ServiceManager) Init(ctx context.Context) error {
+	if err := sm.fileSystem.CreateDir(sm.clusterStorageLocation); err != nil {
+		slog.Warn("Failed to create cluster storage directory", "error", err)
+		return err
+	}
+
 	return sm.dockerServiceManager.Init(ctx)
 }
 

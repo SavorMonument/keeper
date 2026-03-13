@@ -61,7 +61,7 @@ func (fs *fileSystemImpl) MkdirAll(path string) error {
 
 func (fs *fileSystemImpl) DirExists(path string) (bool, error) {
 	info, err := os.Stat(path)
-	if os.IsNotExist(err) || errors.Is(err, os.ErrNotExist) {
+	if os.IsNotExist(err) {
 		return false, nil
 	}
 	if err != nil {

@@ -86,14 +86,8 @@ func (dh *dockerHandlerImpl) Up(ctx context.Context, project *types.Project) err
 
 // Down calls `docker compose down`
 func (dh *dockerHandlerImpl) Down(ctx context.Context, project *types.Project) error {
-	tmpFile, err := writeTempComposeFile(project)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(tmpFile) }()
-
 	return dh.run(ctx,
-		"compose", "-f", tmpFile, "-p", project.Name,
+		"compose", "-p", project.Name,
 		"down", "--remove-orphans",
 	)
 }

@@ -82,6 +82,70 @@ func TestNewRequestStateEvent(t *testing.T) {
 	}
 }
 
+func TestNewExternalCommandEvent_RoundTrip(t *testing.T) {
+	want := ExternalCommandEventData{
+		ID:      1,
+		Command: ForceUnhleathyECommand,
+	}
+
+	event, err := NewExternalCommandEvent(want)
+	if err != nil {
+		t.Fatalf("NewExternalCommandEvent: %v", err)
+	}
+
+	decoded := simulateWireRoundTrip(t, event)
+
+	got, err := decoded.ParseExternalCommandEventData()
+	if err != nil {
+		t.Fatalf("ParseExternalCommandEventData: %v", err)
+	}
+
+	if got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestNewExternalCommandEvent_RoundTrip_Clear(t *testing.T) {
+	want := ExternalCommandEventData{
+		ID:      2,
+		Command: ForceUnhleathyClearECommand,
+	}
+
+	event, err := NewExternalCommandEvent(want)
+	if err != nil {
+		t.Fatalf("NewExternalCommandEvent: %v", err)
+	}
+
+	decoded := simulateWireRoundTrip(t, event)
+
+	got, err := decoded.ParseExternalCommandEventData()
+	if err != nil {
+		t.Fatalf("ParseExternalCommandEventData: %v", err)
+	}
+
+	if got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestParseExternalCommandEventData_InvalidCommand(t *testing.T) {
+	event := &Event{
+		Type: ExtenalCommandEvent,
+		Data: map[string]any{
+			"id":      json.Number("1"),
+			"command": json.Number("999"),
+		},
+	}
+
+	_, err := event.ParseExternalCommandEventData()
+	if err == nil {
+		t.Fatal("expected error for invalid external command, got nil")
+	}
+	if !errors.Is(err, ErrInvalidEventData) {
+		t.Errorf("expected ErrInvalidEventData, got %v", err)
+	}
+}
+
 func TestParseNodeStateEventData_WrongType(t *testing.T) {
 	event := &Event{Type: HeartbeatEvent}
 	_, err := event.ParseNodeStateEventData()

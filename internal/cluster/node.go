@@ -77,6 +77,7 @@ type Node struct {
 	Role           Role
 	GatewayHealthy bool
 	DRBDHealthy    bool
+	ForceUnhealthy bool
 	LastHeartbeat  int64
 
 	CPUSnapshot     float64
@@ -85,7 +86,7 @@ type Node struct {
 }
 
 func (n *Node) isHealthy() bool {
-	return n.GatewayHealthy && n.DRBDHealthy && n.isReachable()
+	return n.GatewayHealthy && n.DRBDHealthy && !n.ForceUnhealthy && n.isReachable()
 }
 
 func (n *Node) isReachable() bool {
