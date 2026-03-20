@@ -3,6 +3,8 @@ package notifier
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"time"
 
 	"keeper/internal/config"
 
@@ -33,8 +35,36 @@ func newTelegramnoficationGatewayFromConfig(conf *config.Config, idx int) (*tele
 	}, nil
 }
 
-func (t *telegramNotificationGateway) SendNotification(title, message string) error {
-	_, err := t.b.SendMessage(context.Background(), &bot.SendMessageParams{
+func (t *telegramNotificationGateway) startSender(ctx context.Context) chan<- notificationMessage {
+	messages := make(chan notificationMessage, 10)
+
+	go func() {
+		var lastSentAt time.Time
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case msg := <-messages:
+				if !lastSentAt.IsZero() {
+					if wait := time.Until(lastSentAt.Add(time.Second)); wait > 0 {
+						time.Sleep(wait)
+					}
+				}
+
+				if err := t.sendTelegram(ctx, msg.title, msg.message); err != nil {
+					slog.Error("Failed to send telegram notification", "error", err)
+				}
+				lastSentAt = time.Now()
+			}
+		}
+	}()
+
+	return messages
+}
+
+func (t *telegramNotificationGateway) sendTelegram(ctx context.Context, title, message string) error {
+	_, err := t.b.SendMessage(ctx, &bot.SendMessageParams{
 		ChatID: t.chatID,
 		Text:   fmt.Sprintf("%s\n\n%s", title, message),
 	})

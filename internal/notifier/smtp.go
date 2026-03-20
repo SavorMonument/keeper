@@ -19,11 +19,10 @@ type emailNotificationGateway struct {
 	recepients []string
 }
 
-func startEmailNotificationService(
-	ctx context.Context,
+func newEmailNotificationService(
 	conf *config.Config,
 	idx int,
-) (chan<- notificationMessage, error) {
+) (*emailNotificationGateway, error) {
 	if conf.EmailNotifications[idx].SMTPServer == "" ||
 		conf.EmailNotifications[idx].SMPTPort == 0 ||
 		conf.EmailNotifications[idx].Username == "" ||
@@ -40,7 +39,7 @@ func startEmailNotificationService(
 		recepients: conf.EmailNotifications[idx].Recepients,
 	}
 
-	return gateway.startSender(ctx), nil
+	return gateway, nil
 }
 
 func (e *emailNotificationGateway) startSender(ctx context.Context) chan<- notificationMessage {

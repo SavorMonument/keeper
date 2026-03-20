@@ -11,16 +11,23 @@ import (
 
 	"keeper/internal/config"
 	"keeper/internal/drbd"
-	"keeper/internal/health"
+	"keeper/internal/hardware"
 	"keeper/internal/mslice"
 	"keeper/internal/notifier"
 	"keeper/internal/smanager"
 )
 
+const (
+	CPUUsageThreshold      = 80.0
+	RAMUsageThreshold      = 80.0
+	DiskMinRequiredSpaceGB = 10
+)
+
 const TraceLevel slog.Level = -6
 
 type Notifier interface {
-	SendNotification(message string, priority notifier.Severity) error
+	Start(ctx context.Context)
+	SendNotification(severity notifier.Severity, title, message string)
 }
 
 type DrbdStatusGetter interface {
@@ -60,7 +67,12 @@ func findThisNode(nodes []*Node, interfaceAddrs InterfaceAddrFunc) (int, error) 
 }
 
 // GatewayChecker checks connectivity to a gateway URI.
-type GatewayChecker func(uri string, timeout time.Duration) bool
+type (
+	GatewayChecker   func(uri string, timeout time.Duration) bool
+	CPUUsageChecker  func(context.Context, time.Duration) (float64, error)
+	RAMUsageChecker  func(context.Context) (hardware.MemorySnapshot, error)
+	DiskUsageChecker func(ctx context.Context, path string) (hardware.DiskSnapshot, error)
+)
 
 type ServiceHandler interface {
 	Init(ctx context.Context) error
@@ -76,6 +88,7 @@ type Cluster struct {
 	drbdManager    DrbdStatusGetter
 	thisNode       int
 	state          State
+	notifService   Notifier
 	checkState     chan struct{}
 
 	gatewayAsWitness  bool
@@ -86,10 +99,13 @@ type Cluster struct {
 	zmqStarPort       int
 	drbdResourceName  string
 
-	// Abstractions for testability
+	// Abstractions for testing
 	gatewayChecker  GatewayChecker
 	eventPublisher  ClusterEventsPublisher
 	eventSubscriber ClusterEventsSubscriber
+	cpuChecker      CPUUsageChecker
+	ramChecker      RAMUsageChecker
+	diskChecker     DiskUsageChecker
 }
 
 func NewClusterFromConfig(config *config.Config) (*Cluster, error) {
@@ -137,6 +153,11 @@ func NewClusterFromConfig(config *config.Config) (*Cluster, error) {
 		thisNodeID = nid
 	}
 
+	notifService, error := notifier.NewNotifierServiceFromConfig(config, thisNodeID)
+	if error != nil {
+		slog.Warn("Failed to initialize notification service, continuing without notifications", "error", error)
+	}
+
 	drbdManager := drbd.DrbdService{}
 
 	serviceManager, err := smanager.NewServiceManager(
@@ -167,6 +188,7 @@ func NewClusterFromConfig(config *config.Config) (*Cluster, error) {
 		state:          StateUnknown,
 		thisNode:       thisNodeID,
 		checkState:     make(chan struct{}, 1),
+		notifService:   notifService,
 		// serviceManager: smanager.NewServiceManager(),
 		gatewayAsWitness:  config.Cluster.GatewayAsWitness,
 		heartbeatInterval: time.Duration(config.Cluster.HearthbeatIntervalSec) * time.Second,
@@ -174,7 +196,10 @@ func NewClusterFromConfig(config *config.Config) (*Cluster, error) {
 		vip:               config.Cluster.IP,
 		drbdResourceName:  config.DRBD.ResourceName,
 		zmqStarPort:       config.Cluster.ZMQStartPort,
-		gatewayChecker:    health.CheckTCPConn,
+		gatewayChecker:    hardware.CheckTCPConn,
+		cpuChecker:        hardware.GetCPUUsage,
+		ramChecker:        hardware.GetMemoryUsage,
+		diskChecker:       hardware.GetDiskUsage,
 	}, nil
 }
 
@@ -203,7 +228,7 @@ func (c *Cluster) DumpClusterToDisk(path string) {
 			"drbd_healthy":       node.DRBDHealthy,
 			"last_heartbeat":     node.LastHeartbeat,
 			"cpu_snapshot":       node.CPUSnapshot,
-			"mem_snapshot":       node.MemortySnapshot,
+			"mem_snapshot":       node.MemorySnapshot,
 			"disk_snapshot":      node.DiskSnapshots,
 			"is_healthy":         node.isHealthy(),
 			"is_force_unhealthy": node.ForceUnhealthy,
@@ -229,6 +254,55 @@ func (c *Cluster) DumpClusterToDisk(path string) {
 // Start is the main cluster loop
 func (c *Cluster) Start(ctx context.Context) error {
 	slog.Info("Starting cluster")
+
+	c.notifService.Start(ctx)
+	c.notifService.SendNotification(notifier.High, "Cluster node starting", "")
+
+	// Start CPU proc checks
+	cpuStatusChan := make(chan bool)
+	startHealthCheck(
+		ctx,
+		cpuStatusChan,
+		func() bool {
+			cpuProc, err := c.cpuChecker(ctx, 5*time.Second)
+			if err != nil {
+				slog.Error("Failed to get CPU usage", "error", err)
+				return false
+			}
+			c.nodes[c.thisNode].CPUSnapshot = cpuProc
+			return cpuProc < CPUUsageThreshold
+		},
+		3, 6*time.Second)
+
+	ramStatusChan := make(chan bool)
+	startHealthCheck(
+		ctx,
+		ramStatusChan,
+		func() bool {
+			ramProc, err := c.ramChecker(ctx)
+			if err != nil {
+				slog.Error("Failed to get RAM usage", "error", err)
+				return false
+			}
+			c.nodes[c.thisNode].MemorySnapshot = ramProc
+			return ramProc.UsedPercent < RAMUsageThreshold
+		},
+		3, 5*time.Second)
+
+	rootDiskStatusChan := make(chan bool)
+	startHealthCheck(
+		ctx,
+		rootDiskStatusChan,
+		func() bool {
+			diskProc, err := c.diskChecker(ctx, "/")
+			if err != nil {
+				slog.Error("Failed to get root disk usage", "error", err)
+				return false
+			}
+			c.nodes[c.thisNode].DiskSnapshots = []hardware.DiskSnapshot{diskProc}
+			return diskProc.FreeGB > DiskMinRequiredSpaceGB
+		},
+		3, 10*time.Second)
 
 	// Start DRBD health checks
 	drbdStatusCh := make(chan bool)
@@ -291,14 +365,52 @@ func (c *Cluster) Start(ctx context.Context) error {
 				slog.Info("Context done, stopping cluster", "reason", ctx.Err())
 			}
 			return nil
+		case cpuHealth := <-cpuStatusChan:
+			slog.Warn("Received CPU health change",
+				"isHealthy", cpuHealth,
+				"usage", fmt.Sprintf("%.2f%%", c.nodes[c.thisNode].CPUSnapshot),
+			)
+			msg := fmt.Sprintf("Healthy: %t\nUsage: %.2f%%",
+				cpuHealth,
+				c.nodes[c.thisNode].CPUSnapshot,
+			)
+			c.notifService.SendNotification(notifier.High, "CPU health change", msg)
+		case ramHealth := <-ramStatusChan:
+			thisNode := c.nodes[c.thisNode]
+			slog.Warn("Received RAM health change",
+				"isHealthy", ramHealth,
+				"usage", fmt.Sprintf("%.2f/%.2f", thisNode.MemorySnapshot.UsedGB, thisNode.MemorySnapshot.TotalGB),
+			)
+			msg := fmt.Sprintf("Healthy: %t\nUsage: %.2f/%.2f GB",
+				ramHealth,
+				thisNode.MemorySnapshot.UsedGB,
+				thisNode.MemorySnapshot.TotalGB,
+			)
+			c.notifService.SendNotification(notifier.High, "RAM health change", msg)
+		case diskHealth := <-rootDiskStatusChan:
+			thisNode := c.nodes[c.thisNode]
+			slog.Warn("Received root disk health change",
+				"isHealthy", diskHealth,
+				"free_space",
+				fmt.Sprintf("%.2f GB", thisNode.DiskSnapshots[0].FreeGB),
+				"total_space", fmt.Sprintf("%.2f GB", thisNode.DiskSnapshots[0].TotalGB),
+			)
+			msg := fmt.Sprintf("Healthy: %t\nFree space: %.2f GB\nTotal space: %.2f GB",
+				diskHealth,
+				thisNode.DiskSnapshots[0].FreeGB,
+				thisNode.DiskSnapshots[0].TotalGB,
+			)
+			c.notifService.SendNotification(notifier.High, "Root disk health change", msg)
 		case newState := <-gatewayStateChangeCh:
 			slog.Info("Received gateway state change", "isHealthy", newState)
+			c.notifService.SendNotification(notifier.Medium, "Gateway state change", fmt.Sprintf("healthy: %t", newState))
 			c.nodes[c.thisNode].GatewayHealthy = newState
 			c.sendStateToNodes(outgoingEventCh)
 			slog.Log(ctx, TraceLevel, "Sent state update after gateway state change")
 			c.setCheckState()
 		case newState := <-drbdStatusCh:
 			slog.Info("Received DRBD status change", "isHealthy", newState)
+			c.notifService.SendNotification(notifier.Medium, "DRBD state change", fmt.Sprintf("healthy: %t", newState))
 			c.nodes[c.thisNode].DRBDHealthy = newState
 			c.sendStateToNodes(outgoingEventCh)
 			slog.Log(ctx, TraceLevel, "Sent state update after DRBD status change")
@@ -357,9 +469,11 @@ func (c *Cluster) processClusterEvents(ctx context.Context, event *Event, outgoi
 		slog.Info("Received cluster command", "command", d.Command)
 		switch d.Command {
 		case ForceUnhleathyECommand:
+			c.notifService.SendNotification(notifier.Low, "Node forced unhealthy", "This node has been forced unhealthy by an external command")
 			c.nodes[c.thisNode].ForceUnhealthy = true
 			c.sendStateToNodes(outgoingEventCh)
 		case ForceUnhleathyClearECommand:
+			c.notifService.SendNotification(notifier.Low, "Node force unhealthy cleared", "This node is no longer forced unhealthy by an external command")
 			c.nodes[c.thisNode].ForceUnhealthy = false
 			c.sendStateToNodes(outgoingEventCh)
 		default:

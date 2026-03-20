@@ -4,7 +4,7 @@ package cluster
 import (
 	"time"
 
-	"keeper/internal/health"
+	"keeper/internal/hardware"
 )
 
 type State int
@@ -80,9 +80,9 @@ type Node struct {
 	ForceUnhealthy bool
 	LastHeartbeat  int64
 
-	CPUSnapshot     float64
-	MemortySnapshot health.MemorySnapshot
-	DiskSnapshots   []health.DiskSnapshot
+	CPUSnapshot    float64
+	MemorySnapshot hardware.MemorySnapshot
+	DiskSnapshots  []hardware.DiskSnapshot
 }
 
 func (n *Node) isHealthy() bool {
