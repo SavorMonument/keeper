@@ -1,12 +1,22 @@
 resource {{ drbd_resource_name }} {
-  protocol B;
+  protocol C;
   device   {{ drbd_device }};
 
   options {
-    # Disables the requirement for a majority of nodes to be online
     quorum off;
-    # Standard behavior for manual recovery
     on-no-quorum io-error;
+  }
+
+  net {
+    after-sb-0pri discard-zero-changes;
+    after-sb-1pri discard-secondary;
+    after-sb-2pri call-pri-lost-after-sb;
+    
+    # Fast failure detection for the orchestrator
+    ping-timeout 5;
+    ping-int 2;
+    connect-int 1;
+    timeout 60;
   }
 
   {% for node_name in groups['nodes'] %}

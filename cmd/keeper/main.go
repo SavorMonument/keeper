@@ -7,9 +7,10 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
-	"keeper/internal/cluster"
 	"keeper/internal/config"
+	"keeper/internal/notifier"
 )
 
 func doneOnSigint(cancel context.CancelFunc) {
@@ -37,17 +38,25 @@ func main() {
 		return
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	go doneOnSigint(cancel)
+	// ctx, cancel := context.WithCancel(context.Background())
+	// go doneOnSigint(cancel)
 
-	mainCluster, err := cluster.NewClusterFromConfig(config)
+	notifService, err := notifier.NewNotifierServiceFromConfig(context.Background(), config)
 	if err != nil {
-		slog.Error("Failed to create cluster", "error", err)
+		slog.Error("Failed to create notifier service", "error", err)
 		return
 	}
+	ctx, _ := context.WithTimeout(context.Background(), time.Second*1)
+	notifService.SendNotification(ctx, notifier.Low, "Meesage", "Keeper service started")
 
-	if err := mainCluster.Start(ctx); err != nil {
-		slog.Error("Cluster stopped with error", "error", err)
-	}
-	slog.Info("Cluster stopped")
+	// mainCluster, err := cluster.NewClusterFromConfig(config)
+	// if err != nil {
+	// 	slog.Error("Failed to create cluster", "error", err)
+	// 	return
+	// }
+
+	// if err := mainCluster.Start(ctx); err != nil {
+	// 	slog.Error("Cluster stopped with error", "error", err)
+	// }
+	// slog.Info("Cluster stopped")
 }

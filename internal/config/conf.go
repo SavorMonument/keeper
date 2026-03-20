@@ -29,8 +29,21 @@ type Config struct {
 		ResourceName string `yaml:"resource_name"`
 		Device       string `yaml:"device"`
 	} `yaml:"drbd"`
-	GatewayURI  string `yaml:"gateway_uri"`
-	InstallPath string `yaml:"deploy_location"`
+	GatewayURI         string `yaml:"gateway_uri"`
+	InstallPath        string `yaml:"deploy_location"`
+	EmailNotifications []struct {
+		Severity   string   `yaml:"severity"`
+		SMTPServer string   `yaml:"smtp_server"`
+		SMPTPort   int      `yaml:"smtp_port"`
+		Username   string   `yaml:"username"`
+		Password   string   `yaml:"password"`
+		Recepients []string `yaml:"recepients"`
+	} `yaml:"email_notifications"`
+	TelegramNotifications []struct {
+		Severity string `yaml:"severity"`
+		Token    string `yaml:"token"`
+		ChatID   string `yaml:"chat_id"`
+	} `yaml:"telegram_notifications"`
 }
 
 func FromFile(path string) (*Config, error) {

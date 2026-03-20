@@ -108,6 +108,10 @@ func (sm *DockerServiceManager) Init(ctx context.Context) error {
 }
 
 func (sm *DockerServiceManager) Start(ctx context.Context) error {
+	if err := sm.ensureNginxNetwork(ctx); err != nil {
+		return err
+	}
+
 	for name, prj := range sm.managedApps {
 		if err := sm.upProject(ctx, prj); err != nil {
 			return fmt.Errorf("failed to start project %s: %w", name, err)
@@ -142,7 +146,7 @@ func (sm *DockerServiceManager) Update(ctx context.Context) error {
 		return fmt.Errorf("failed to pull repository: %w", err)
 	}
 
-	// Read all the directory services listed in the repository
+	// Read all directory services listed in the repository
 	var apps []string
 	if a, err := sm.fileSystem.ListDirectoriesFlat(filepath.Join(sm.installPath, ServiceDirName)); err != nil {
 		return fmt.Errorf("failed to list service directories: %w", err)
@@ -150,6 +154,7 @@ func (sm *DockerServiceManager) Update(ctx context.Context) error {
 		apps = a
 	}
 
+	// Merge new and existing apps
 	newApps := make(map[string]*types.Project)
 	for _, app := range apps {
 
@@ -164,6 +169,22 @@ func (sm *DockerServiceManager) Update(ctx context.Context) error {
 			continue
 		}
 
+		// TODO: check required port as well
+		if web_service, ok := project.Services["web"]; !ok {
+			slog.Warn("Project does not have a 'web' service, skipping project", "app", app)
+			continue
+		} else {
+			// Attach the nginx network
+			web_service.Networks[NginxNetworkName] = &types.ServiceNetworkConfig{
+				Aliases: []string{app + "-web"},
+			}
+		}
+
+		project.Networks[NginxNetworkName] = types.NetworkConfig{
+			Name:     NginxNetworkName,
+			External: true,
+		}
+
 		// Create all missing volumes defined in the compose file
 		if err := sm.ensureVolumes(ctx, project); err != nil {
 			slog.Error("Failed to initialize volumes for project", "app", app, "error", err)
@@ -173,6 +194,7 @@ func (sm *DockerServiceManager) Update(ctx context.Context) error {
 		if err := sm.dockerHandler.PullProject(ctx, project); err != nil {
 			slog.Error("Failed to pull project images", "app", app, "error", err)
 		}
+
 		newApps[app] = project
 	}
 
@@ -186,6 +208,7 @@ func (sm *DockerServiceManager) Update(ctx context.Context) error {
 			}
 		}
 
+		// Compute new apps and apps with updated configuration
 		newAndUpdatedApps := mslice.MapDiff(newApps, sm.managedApps)
 		for inBoth, value := range mslice.MapIntersection(newApps, sm.managedApps) {
 			if reflect.DeepEqual(value, sm.managedApps[inBoth]) {
@@ -255,11 +278,6 @@ func (sm *DockerServiceManager) ensureVolumes(ctx context.Context, project *type
 // network to every managed service's 'web' container, and brings up the nginx
 // reverse-proxy container.
 func (sm *DockerServiceManager) startNginx(ctx context.Context) error {
-	// 1. Ensure the nginx Docker network exists.
-	if err := sm.ensureNginxNetwork(ctx); err != nil {
-		return err
-	}
-
 	// 2. Prepare on-disk directories for nginx configuration and certs.
 	nginxConfDir := filepath.Join(sm.storagePath, "nginx", "conf.d")
 	nginxCertsDir := filepath.Join(sm.storagePath, "nginx", "certs")
@@ -307,7 +325,7 @@ func (sm *DockerServiceManager) startNginx(ctx context.Context) error {
 			var buf bytes.Buffer
 			if err := siteTmpl.Execute(&buf, map[string]string{
 				"server_name": appName,
-				"upstream":    appName + "_web:8080",
+				"upstream":    appName + "-web:8080",
 			}); err != nil {
 				return fmt.Errorf("render nginx site config for %q: %w", appName, err)
 			}

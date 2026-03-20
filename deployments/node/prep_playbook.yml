@@ -2,7 +2,7 @@
   hosts: nodes
   become: yes
   tasks:
-    - name: Adjoin new hostname to local hosts file
+    - name: Add new hostname to local hosts file
       lineinfile:
         path: /etc/hosts
         regexp: "^127.0.0.1"
@@ -56,7 +56,7 @@
         owner: root
         group: root
         mode: "0644"
-      notify: Restart DRBD # Triggers a handler if the config changes
+      # notify: Restart DRBD
 
     - name: Check DRBD status before bootstrap
       command: drbdadm status {{ drbd_resource_name }}
@@ -75,7 +75,7 @@
       command: drbdadm create-md --force {{ drbd_resource_name }}
       register: md_create
       changed_when: true
-      notify: Restart DRBD # Triggers a handler if the config changes
+      # notify: Restart DRBD
       when:
         - drbd_status_before.rc != 0
         - drbd_up.rc != 0
@@ -135,12 +135,12 @@
       when:
         - is_primary | default(false)
 
-  handlers:
-    - name: Restart DRBD
-      service:
-        name: drbd
-        state: restarted
-        enabled: yes
+  # handlers:
+  #   - name: Restart DRBD
+  #     service:
+  #       name: drbd
+  #       state: restarted
+  #       enabled: yes
 
 - name: Generate and display Ed25519 keys
   hosts: all

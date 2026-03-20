@@ -13,10 +13,15 @@ import (
 	"keeper/internal/drbd"
 	"keeper/internal/health"
 	"keeper/internal/mslice"
+	"keeper/internal/notifier"
 	"keeper/internal/smanager"
 )
 
 const TraceLevel slog.Level = -6
+
+type Notifier interface {
+	SendNotification(message string, priority notifier.Severity) error
+}
 
 type DrbdStatusGetter interface {
 	GetStatus(resource string) (*drbd.DRBDStatus, error)
@@ -225,16 +230,7 @@ func (c *Cluster) DumpClusterToDisk(path string) {
 func (c *Cluster) Start(ctx context.Context) error {
 	slog.Info("Starting cluster")
 
-	if c.eventPublisher == nil {
-		zmqPublisher, err := NewZMQPublisher(c.nodes[c.thisNode].IP, c.zmqStarPort+c.thisNode)
-		if err != nil {
-			return fmt.Errorf("failed to create ZMQ socket: %w", err)
-		}
-		c.eventPublisher = zmqPublisher
-	}
-
-	outgoingEventCh := c.eventPublisher.Start(ctx, c.heartbeatInterval, c.thisNode)
-
+	// Start DRBD health checks
 	drbdStatusCh := make(chan bool)
 	startHealthCheck(
 		ctx,
@@ -248,6 +244,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 			return status.DiskState == "UpToDate"
 		}, 5, 2*time.Second)
 
+	// Start gateway health checks
 	gatewayStateChangeCh := make(chan bool)
 	startHealthCheck(
 		ctx,
@@ -256,6 +253,19 @@ func (c *Cluster) Start(ctx context.Context) error {
 			return c.gatewayChecker(c.gatewayURI, 5*time.Second)
 		}, 5, 5*time.Second)
 
+	// Start cluster event publisher
+	if c.eventPublisher == nil {
+		zmqPublisher, err := NewZMQPublisher(c.nodes[c.thisNode].IP, c.zmqStarPort+c.thisNode)
+		if err != nil {
+			return fmt.Errorf("failed to create ZMQ socket: %w", err)
+		}
+		c.eventPublisher = zmqPublisher
+	}
+	outgoingEventCh := c.eventPublisher.Start(ctx, c.heartbeatInterval, c.thisNode)
+
+	startStateHearthbeat(ctx, c.nodes[c.thisNode], outgoingEventCh)
+
+	// Start cluster event subscriber and heartbeat
 	if c.eventSubscriber == nil {
 		es, err := NewZMQSubscriber(c.nodes, c.thisNode, c.zmqStarPort)
 		if err != nil {
@@ -264,8 +274,6 @@ func (c *Cluster) Start(ctx context.Context) error {
 		c.eventSubscriber = es
 	}
 	clusterEventCh := c.eventSubscriber.subscribe(ctx)
-
-	startStateHearthbeat(ctx, c.nodes[c.thisNode], outgoingEventCh)
 
 	go func() {
 		time.Sleep(ReconnectMAXInterval + 500*time.Millisecond)

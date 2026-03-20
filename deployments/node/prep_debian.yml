@@ -49,13 +49,6 @@
       - docker-compose-plugin
     state: present
 
-- name: Install DRBD user side packages
-  apt:
-    name:
-      - drbd-utils
-    update_cache: yes
-    state: present
-
 - name: Check and Install DRBD 9 Kernel Module
   # debian 13 (trixie) does not yet have support for drbd kernel module version 9
   # Since we require this for
@@ -67,8 +60,10 @@
       failed_when: false
       changed_when: false
 
+
     - name: DRBD 9 Build and Install Block
       block:
+
         - name: Install build dependencies
           apt:
             name:
@@ -77,6 +72,14 @@
               - coccinelle
               - git
               - patch
+              - autoconf
+              - automake
+              - flex
+              - keyutils
+              - pkg-config
+              - libsystemd-dev
+              - asciidoctor
+              - po4a
             state: present
             update_cache: yes
 
@@ -84,7 +87,7 @@
           git:
             repo: "https://github.com/LINBIT/drbd.git"
             dest: /usr/local/src/drbd
-            version: drbd-9.3.0
+            version: drbd-9.3.1
             recursive: yes
 
         - name: Compile and Install
@@ -94,6 +97,35 @@
             depmod -a
           args:
             chdir: /usr/local/src/drbd
+
+        # - name: Clone DRBD 9 utils repository
+        #   git:
+        #     repo: "https://github.com/LINBIT/drbd-utils"
+        #     dest: /usr/local/src/drbd-utils
+        #     version: v9.9.0
+        #     recursive: yes
+        - name: Fix git protocol for drbd-utils submodules
+          community.general.git_config:
+            name: url."https://github.com/".insteadOf
+            value: "git://github.com/"
+            scope: global  # Use 'system' if you want this for all users
+
+        - name: Clone drbd-utils with submodules
+          ansible.builtin.git:
+            repo: https://github.com/LINBIT/drbd-utils.git
+            dest: /usr/local/src/drbd-utils
+            version: master
+            recursive: yes
+
+        - name: Compile and Install
+          shell: |
+            set -e
+            ./autogen.sh
+            ./configure --prefix=/usr --localstatedir=/var --sysconfdir=/etc
+            make
+            make install
+          args:
+            chdir: /usr/local/src/drbd-utils
 
         - name: Reboot system
           reboot:

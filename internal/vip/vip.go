@@ -52,7 +52,6 @@ func AddVIP(ifaceName, vipAddr string) error {
 		}
 	}
 
-	// Broadcast ARP
 	ip, err := netip.ParseAddr(addr.IP.String())
 	if err != nil {
 		return fmt.Errorf("invalid parsed VIP IP: %w", err)

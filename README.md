@@ -1,35 +1,55 @@
 # Keeper
 
-Keeper is cluster manager orchestrator for docker container based applications.
+Keeper is cluster manager/orchestrator for docker container ready web based applications.
 
 ## Minimum Requirements
 
-### Installation node
+- 2 nodes (1 primary, 1 secondary)
+- 3 static IP addresses (1 for each node, 1 for VIP)
+- installation machine with Ansible installed and access to each node via ssh
+
+### Installation machine
 
 - Ansible 2.19 or higher
 
-### Managed nodes
+### Cluster nodes
 
-- Debian 12+/
+- Debian 12+ or Rocky 9+
 - Python 3
-- User account with ssh access
+- root account with ssh access
 - 4GB RAM
 - 2 CPU cores
 - 1 static IP addresses
 - 2 disks (1 for OS, 1 for storage)
-- Storage disk with at least 100GB of free space unmounted
-- SSH access to each node with sudo privileges
+- storage disk with at least 32GB of free space
 
-### Cluster
+## Installation Steps
 
-- 1 static IP address
+1. Create configuration file `config.yml` based on `config.example.yml` and fill in the required values
+2. ./scripts/install.sh full
 
-## Dev Steps
+## What can you run
 
-1. Connect to each node
-2. Install requirements
-3. Check minimum requirements
-4. Format and mount storage
+Any web based application that runs in docker.
+
+### Application definition
+
+Create a git repository with one folder for each managed application. Each folder should contain a `docker-compose.yml` file.
+
+The docker compose needs the following:
+
+- the name of the project at the top: `name: project_x`
+- one service named "web" that listens on port 8080
+
+There should be no other exposed ports in the docker compose file, the cluster will manage ingress connections using an
+nginx reverse proxy.
+Any other services like databases, caches, etc. should be defined in the docker compose file and will run normally.
+
+#### Persistent storage
+
+For persistent storage, you should use named volumes declared as **external**. Any volume created as external will be
+automatically created and replicated on all nodes.
+You should not use other types of volumes (bind mounts, anonymous volumes) as they will not be replicated and will lead to data loss.
 
 ## Health checks
 
@@ -61,18 +81,38 @@ Keeper is cluster manager orchestrator for docker container based applications.
 - memory usage
 - CPU usage
 
-### Web application flow
+## Questions
 
-- Deployment node creates CA certificate in bash
-- Ansible copies certificate to each node
+- Can I write the project in English?
 
-- DockerService creates nginx configs
-  - Create the nginx network at start
-  - Attach the nginx network to each service ?? Which one???
-  - Create nginx config from template deploy if missing
-  - Create generate and deploy certificates for each service
-  - Create nginx site config for each service from template and deploy if missing/changed
-  - All projects will require one service named 'web' and to be hosted on port 8080
+## TODOs
 
+- Check and exclude non-external volumes
+- Check and exclude port forwards by services
+- Webhooks for git repo for services
+- Notification service
 
-- DockerService creates a certificate for each service 
+### Cluster startup issue
+
+- Decide what to do at cluster startup, concrete case:
+  - services are started on a node
+  - the cluster service restarts
+  - the node is no longer primary after the restart
+  - services are never stopped on the node and it thinks the are not started
+
+#### Option 1
+
+Serialize cluster state on disk and load on startup
+
+Cons:
+
+- Could load an outdated state by the time the system startup
+
+#### Option 2
+
+Check all services on startup and set the state accordingly
+
+#### Option 3
+
+Start the cluster in "Unknown" state and do the transition from "Unknown" to "Primary" or "Secondary" after the checks are done
+All the actions are idempotent

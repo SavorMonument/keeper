@@ -9,6 +9,7 @@ import (
 type DrbdManager interface {
 	PromoteToPrimary(resource string) error
 	DemoteToSecondary(resource string) error
+	UpResource(resource string) error
 }
 
 type FileSystem interface {
@@ -81,6 +82,12 @@ func NewServiceManager(
 func (sm *ServiceManager) Init(ctx context.Context) error {
 	if err := sm.fileSystem.CreateDir(sm.clusterStorageLocation); err != nil {
 		slog.Warn("Failed to create cluster storage directory", "error", err)
+		return err
+	}
+
+	err := sm.drbdManager.UpResource(sm.drbdResource)
+	if err != nil {
+		slog.Warn("Failed to bring up DRBD resource", "error", err)
 		return err
 	}
 

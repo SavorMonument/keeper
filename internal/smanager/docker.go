@@ -70,7 +70,6 @@ func (dh *dockerHandlerImpl) GetProject(composePath string) (*types.Project, err
 	return loader.LoadWithContext(context.Background(), config)
 }
 
-// Up calls 'docker compose up'
 func (dh *dockerHandlerImpl) Up(ctx context.Context, project *types.Project) error {
 	tmpFile, err := writeTempComposeFile(project)
 	if err != nil {
@@ -84,7 +83,6 @@ func (dh *dockerHandlerImpl) Up(ctx context.Context, project *types.Project) err
 	)
 }
 
-// Down calls `docker compose down`
 func (dh *dockerHandlerImpl) Down(ctx context.Context, project *types.Project) error {
 	return dh.run(ctx,
 		"compose", "-p", project.Name,
@@ -92,9 +90,8 @@ func (dh *dockerHandlerImpl) Down(ctx context.Context, project *types.Project) e
 	)
 }
 
-// CreateVolume creates a Docker named volume
 func (dh *dockerHandlerImpl) CreateVolume(ctx context.Context, name, bindLocation string) error {
-	// Ensure the host directory exists.
+	// Ensure the host directory exists
 	if err := os.MkdirAll(bindLocation, 0o755); err != nil {
 		return fmt.Errorf("create bind directory %q: %w", bindLocation, err)
 	}
@@ -110,22 +107,25 @@ func (dh *dockerHandlerImpl) CreateVolume(ctx context.Context, name, bindLocatio
 	)
 }
 
-// PullProject calls `docker compose pull`
 func (dh *dockerHandlerImpl) PullProject(ctx context.Context, project *types.Project) error {
+	tmpFile, err := writeTempComposeFile(project)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmpFile) }()
+
 	return dh.run(ctx,
-		"compose", "-f", composeFile(project), "-p", project.Name,
+		"compose", "-f", tmpFile, "-p", project.Name,
 		"pull", "--quiet",
 	)
 }
 
-// NetworkExists reports whether a Docker network with the given name exists.
 func (dh *dockerHandlerImpl) NetworkExists(ctx context.Context, networkName string) (bool, error) {
 	cmd := exec.CommandContext(ctx, dh.dockerBin,
 		"network", "inspect", networkName, "--format", "{{.Name}}",
 	)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		// docker network inspect exits non-zero when the network is not found.
 		return false, nil
 	}
 	return strings.TrimSpace(string(out)) == networkName, nil
@@ -136,7 +136,6 @@ func (dh *dockerHandlerImpl) CreateNetwork(ctx context.Context, networkName stri
 	return dh.run(ctx, "network", "create", "--driver", "bridge", networkName)
 }
 
-// ConnectNetwork attaches a running container to a network.
 func (dh *dockerHandlerImpl) ConnectNetwork(ctx context.Context, networkName, containerName string) error {
 	return dh.run(ctx, "network", "connect", networkName, containerName)
 }

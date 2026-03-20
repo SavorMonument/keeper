@@ -13,9 +13,7 @@ import (
 	"time"
 )
 
-// generateServiceCert creates a TLS certificate for serviceName signed by the
-// CA loaded from caCertPath / caKeyPath.  The resulting PEM-encoded certificate
-// and private key are written to certOut and keyOut respectively.
+// generateServiceCert generates a TLS certificate for serviceName signed by CA
 func generateServiceCert(
 	serviceName string,
 	caCertPath, caKeyPath string,
