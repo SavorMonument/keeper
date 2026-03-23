@@ -1,10 +1,10 @@
 package cluster
 
 import (
-	"encoding/json"
 	"fmt"
 
 	"keeper/internal/hardware"
+	"keeper/internal/util"
 )
 
 type ExternalCommand int
@@ -141,7 +141,7 @@ func (e *Event) ParseNodeStateEventData() (NodeStateEventData, error) {
 		)
 	}
 
-	id, err := mapInt(e.Data, "id")
+	id, err := util.MapInt(e.Data, "id")
 	if err != nil {
 		return NodeStateEventData{}, fmt.Errorf("%w: field \"id\": %v", ErrInvalidEventData, err)
 	}
@@ -149,22 +149,22 @@ func (e *Event) ParseNodeStateEventData() (NodeStateEventData, error) {
 		return NodeStateEventData{}, fmt.Errorf("%w: node id must be >= 0, got %d", ErrInvalidEventData, id)
 	}
 
-	gw, err := mapBool(e.Data, "gatewayHealthy")
+	gw, err := util.MapBool(e.Data, "gatewayHealthy")
 	if err != nil {
 		return NodeStateEventData{}, fmt.Errorf("%w: field \"gatewayHealthy\": %v", ErrInvalidEventData, err)
 	}
 
-	drbd, err := mapBool(e.Data, "drbdHealthy")
+	drbd, err := util.MapBool(e.Data, "drbdHealthy")
 	if err != nil {
 		return NodeStateEventData{}, fmt.Errorf("%w: field \"drbdHealthy\": %v", ErrInvalidEventData, err)
 	}
 
-	forcedUnhealthy, err := mapBool(e.Data, "forcedUnhealthy")
+	forcedUnhealthy, err := util.MapBool(e.Data, "forcedUnhealthy")
 	if err != nil {
 		return NodeStateEventData{}, fmt.Errorf("%w: field \"forcedUnhealthy\": %v", ErrInvalidEventData, err)
 	}
 
-	roleInt, err := mapInt(e.Data, "role")
+	roleInt, err := util.MapInt(e.Data, "role")
 	if err != nil {
 		return NodeStateEventData{}, fmt.Errorf("%w: field \"role\": %v", ErrInvalidEventData, err)
 	}
@@ -191,7 +191,7 @@ func (e *Event) ParseHeartbeatEventData() (HeartbeatEventData, error) {
 		)
 	}
 
-	id, err := mapInt(e.Data, "id")
+	id, err := util.MapInt(e.Data, "id")
 	if err != nil {
 		return HeartbeatEventData{}, fmt.Errorf("%w: field \"id\": %v", ErrInvalidEventData, err)
 	}
@@ -199,7 +199,7 @@ func (e *Event) ParseHeartbeatEventData() (HeartbeatEventData, error) {
 		return HeartbeatEventData{}, fmt.Errorf("%w: node id must be >= 0, got %d", ErrInvalidEventData, id)
 	}
 
-	ts, err := mapInt64(e.Data, "timestamp")
+	ts, err := util.MapInt64(e.Data, "timestamp")
 	if err != nil {
 		return HeartbeatEventData{}, fmt.Errorf("%w: field \"timestamp\": %v", ErrInvalidEventData, err)
 	}
@@ -218,7 +218,7 @@ func (e *Event) ParseExternalCommandEventData() (ExternalCommandEventData, error
 		)
 	}
 
-	id, err := mapInt(e.Data, "id")
+	id, err := util.MapInt(e.Data, "id")
 	if err != nil {
 		return ExternalCommandEventData{}, fmt.Errorf("%w: field \"id\": %v", ErrInvalidEventData, err)
 	}
@@ -226,7 +226,7 @@ func (e *Event) ParseExternalCommandEventData() (ExternalCommandEventData, error
 		return ExternalCommandEventData{}, fmt.Errorf("%w: node id must be >= 0, got %d", ErrInvalidEventData, id)
 	}
 
-	cmdInt, err := mapInt(e.Data, "command")
+	cmdInt, err := util.MapInt(e.Data, "command")
 	if err != nil {
 		return ExternalCommandEventData{}, fmt.Errorf("%w: field \"command\": %v", ErrInvalidEventData, err)
 	}
@@ -247,59 +247,4 @@ func isValidRole(r Role) bool {
 
 func isValidExternalCommand(c ExternalCommand) bool {
 	return c >= ForceUnhleathyECommand && c <= ForceUnhleathyClearECommand
-}
-
-// extract an int from a json map
-func mapInt(m map[string]any, key string) (int, error) {
-	v, ok := m[key]
-	if !ok {
-		return 0, fmt.Errorf("missing key %q", key)
-	}
-	switch n := v.(type) {
-	case json.Number:
-		i, err := n.Int64()
-		if err != nil {
-			return 0, fmt.Errorf("key %q: %v", key, err)
-		}
-		return int(i), nil
-	case float64:
-		return int(n), nil
-	case int:
-		return n, nil
-	default:
-		return 0, fmt.Errorf("key %q: unexpected type %T", key, v)
-	}
-}
-
-// extract an int64 from a json map
-func mapInt64(m map[string]any, key string) (int64, error) {
-	v, ok := m[key]
-	if !ok {
-		return 0, fmt.Errorf("missing key %q", key)
-	}
-	switch n := v.(type) {
-	case json.Number:
-		return n.Int64()
-	case float64:
-		return int64(n), nil
-	case int64:
-		return n, nil
-	case int:
-		return int64(n), nil
-	default:
-		return 0, fmt.Errorf("key %q: unexpected type %T", key, v)
-	}
-}
-
-// extract an bool from a json map
-func mapBool(m map[string]any, key string) (bool, error) {
-	v, ok := m[key]
-	if !ok {
-		return false, fmt.Errorf("missing key %q", key)
-	}
-	b, ok := v.(bool)
-	if !ok {
-		return false, fmt.Errorf("key %q: expected bool, got %T", key, v)
-	}
-	return b, nil
 }

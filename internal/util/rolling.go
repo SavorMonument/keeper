@@ -1,4 +1,4 @@
-package mslice
+package util
 
 type RollingSlice[T comparable] struct {
 	slice []T

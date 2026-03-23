@@ -3,7 +3,6 @@ package drbd
 
 import (
 	"fmt"
-	"log/slog"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -36,14 +35,11 @@ func (d *DrbdService) GetStatus(resource string) (*DRBDStatus, error) {
 		return nil, fmt.Errorf("failed to get status: %w", err)
 	}
 
-	slog.Debug("DRBD status output", "output", string(out))
 	re := regexp.MustCompile(`(?s)` + resource + ` role:(Primary|Secondary|Unknown)\n.*disk:(.+?)\n.*`)
 	matches := re.FindStringSubmatch(string(out))
 	if len(matches) < 3 {
 		return nil, fmt.Errorf("unexpected status format: %s", string(out))
 	}
-
-	slog.Debug("Parsed DRBD status", "role", matches[1], "diskState", matches[2])
 
 	return &DRBDStatus{
 		Resource:  resource,

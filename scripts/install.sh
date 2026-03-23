@@ -67,7 +67,16 @@ build_go() {
 	   echo "Failed to build keeperadm binary"
 	   exit 1
 	 fi
-	 echo "Build complete: bin/keeper and bin/keeperadm"
+
+	 GOOS=linux GOARCH=amd64 go build \
+	   -o "${REPO_DIR}/bin/keepertui" \
+	   "${REPO_DIR}/cmd/keepertui"
+	 if [ $? -ne 0 ]; then
+	   echo "Failed to build keepertui binary"
+	   exit 1
+	 fi
+
+	 echo "Build complete: bin/keeper and bin/keeperadm bin/keepertui"
 }
 
 deploy_keeper() {
@@ -95,8 +104,10 @@ elif [ "$1" == "deploy_fast" ]; then
     scp "${SCRIPT_DIR}/../config.yml" root@$ip:/opt/keeper/
     scp "${SCRIPT_DIR}/../bin/keeper" root@$ip:/opt/keeper/
     scp "${SCRIPT_DIR}/../bin/keeperadm" root@$ip:/usr/bin/keeperadm
+    scp "${SCRIPT_DIR}/../bin/keepertui" root@$ip:/usr/bin/keepertui
     ssh root@$ip "chmod +x /opt/keeper"
     ssh root@$ip "chmod +x /usr/bin/keeperadm"
+    ssh root@$ip "chmod +x /usr/bin/keepertui"
     ssh root@$ip "systemctl start keeper"
   }
 

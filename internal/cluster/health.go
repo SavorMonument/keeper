@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"keeper/internal/mslice"
+	"keeper/internal/util"
 )
 
 func startHealthCheck(
@@ -15,7 +15,7 @@ func startHealthCheck(
 	checkInterval time.Duration,
 ) {
 	threshold := (checkPoolSize + 1) / 2
-	checks := mslice.NewRollingSlice[bool](checkPoolSize)
+	checks := util.NewRollingSlice[bool](checkPoolSize)
 	stateCheckCh := make(chan bool, 10)
 	ticker := time.NewTicker(checkInterval)
 	curentState := StateUnknown

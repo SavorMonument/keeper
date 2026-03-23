@@ -12,7 +12,7 @@ import (
 	"keeper/internal/config"
 	"keeper/internal/drbd"
 	"keeper/internal/hardware"
-	"keeper/internal/mslice"
+	"keeper/internal/util"
 	"keeper/internal/notifier"
 	"keeper/internal/smanager"
 )
@@ -27,7 +27,7 @@ const TraceLevel slog.Level = -6
 
 type Notifier interface {
 	Start(ctx context.Context)
-	SendNotification(severity notifier.Severity, title, message string)
+	SendNotification(severitclustery notifier.Severity, title, message string)
 }
 
 type DrbdStatusGetter interface {
@@ -615,7 +615,7 @@ func (c *Cluster) quorumCheck() bool {
 		quorum++
 	}
 
-	healthyCount := mslice.CountF(c.nodes, func(node *Node) bool {
+	healthyCount := util.CountF(c.nodes, func(node *Node) bool {
 		return node.isHealthy()
 	})
 

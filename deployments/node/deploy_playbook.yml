@@ -28,6 +28,14 @@
         group: root
         mode: "0755"
 
+    - name: Copy keepertui binary
+      copy:
+        src: "../../bin/keepertui"
+        dest: "/usr/bin/keepertui"
+        owner: root
+        group: root
+        mode: "0755"
+
     - name: Copy config file
       copy:
         src: "../../config.yml"

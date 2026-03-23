@@ -1,5 +1,5 @@
 // Package mslice contains stuff that should be in the stdlib
-package mslice
+package util
 
 func Count[T comparable](slice []T, target T) int {
 	count := 0

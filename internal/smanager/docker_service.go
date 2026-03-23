@@ -12,7 +12,7 @@ import (
 	"text/template"
 	"time"
 
-	"keeper/internal/mslice"
+	"keeper/internal/util"
 
 	"github.com/compose-spec/compose-go/v2/types"
 )
@@ -230,7 +230,7 @@ func (sm *DockerServiceManager) Update(ctx context.Context) error {
 
 	if sm.isStarted {
 		// Stop apps that are no longer defined in the repository
-		excludedApps := mslice.MapDiff(sm.managedApps, newApps)
+		excludedApps := util.MapDiff(sm.managedApps, newApps)
 		for name, prj := range excludedApps {
 			err := sm.downProject(ctx, prj)
 			if err != nil {
@@ -239,8 +239,8 @@ func (sm *DockerServiceManager) Update(ctx context.Context) error {
 		}
 
 		// Compute new apps and apps with updated configuration
-		newAndUpdatedApps := mslice.MapDiff(newApps, sm.managedApps)
-		for inBoth, value := range mslice.MapIntersection(newApps, sm.managedApps) {
+		newAndUpdatedApps := util.MapDiff(newApps, sm.managedApps)
+		for inBoth, value := range util.MapIntersection(newApps, sm.managedApps) {
 			if reflect.DeepEqual(value, sm.managedApps[inBoth]) {
 				newAndUpdatedApps[inBoth] = sm.managedApps[inBoth]
 			}
