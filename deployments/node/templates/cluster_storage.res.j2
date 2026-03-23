@@ -3,8 +3,8 @@ resource {{ drbd_resource_name }} {
   device   {{ drbd_device }};
 
   options {
-    quorum off;
-    on-no-quorum io-error;
+    quorum majority;
+    on-no-quorum suspend-io;
   }
 
   net {
@@ -13,9 +13,9 @@ resource {{ drbd_resource_name }} {
     after-sb-2pri call-pri-lost-after-sb;
     
     # Fast failure detection for the orchestrator
-    ping-timeout 5;
-    ping-int 2;
-    connect-int 1;
+    ping-timeout 15;
+    ping-int 7;
+    connect-int 2;
     timeout 60;
   }
 

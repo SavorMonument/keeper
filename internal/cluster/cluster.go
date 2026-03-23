@@ -419,6 +419,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 			if len(clusterEventCh) == 0 {
 				c.checkIfThisNodeNeedsAStateChange(ctx, outgoingEventCh)
 			}
+			c.sendStateToNodes(outgoingEventCh)
 		}
 		if c.debug {
 			c.DumpClusterToDisk("./cluster_state.json")

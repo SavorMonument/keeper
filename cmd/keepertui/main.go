@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"os/signal"
@@ -26,7 +24,6 @@ import (
 
 const (
 	defaultInstallConfigPath = "/opt/keeper/config.yml"
-	defaultLocalConfigPath   = "./config.yml"
 	maxLogLines              = 200
 )
 
@@ -247,25 +244,6 @@ func readStringSlice(v any) []string {
 	return out
 }
 
-func loadConfig(path string) (*config.Config, string, error) {
-	if path != "" {
-		cfg, err := config.FromFile(path)
-		return cfg, path, err
-	}
-
-	for _, candidate := range []string{defaultInstallConfigPath, defaultLocalConfigPath} {
-		cfg, err := config.FromFile(candidate)
-		if err == nil {
-			return cfg, candidate, nil
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return nil, "", err
-		}
-	}
-
-	return nil, "", fmt.Errorf("no config file found (checked %s and %s)", defaultInstallConfigPath, defaultLocalConfigPath)
-}
-
 func render(table *tview.Table, logView *tview.TextView, model *dashboardModel, staleAfter time.Duration) {
 	nodes, logs, started := model.snapshot()
 	now := time.Now()
@@ -305,6 +283,13 @@ func render(table *tview.Table, logView *tview.TextView, model *dashboardModel, 
 		}
 		if isStale {
 			lastUpdateColor = tcell.ColorIndianRed
+			node.Role = cluster.RoleUnknown
+			node.RunningServices = nil
+			node.CPUSnapshot = 0
+			node.MemorySnapshot = hardware.MemorySnapshot{}
+			node.DiskSnapshots = nil
+			node.GatewayHealthy = false
+			node.DRBDHealthy = false
 		}
 
 		serviceText := "-"
@@ -455,11 +440,7 @@ func subscribe(
 }
 
 func main() {
-	var configPath string
-	flag.StringVar(&configPath, "config", "", "Path to keeper config file")
-	flag.Parse()
-
-	cfg, resolvedPath, err := loadConfig(configPath)
+	cfg, err := config.FromFile(defaultInstallConfigPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "load config: %v\n", err)
 		os.Exit(1)
@@ -469,7 +450,6 @@ func main() {
 	defer cancel()
 
 	model := newDashboardModel(cfg)
-	model.appendLogf("config loaded from %s", resolvedPath)
 
 	app := tview.NewApplication()
 
@@ -496,7 +476,7 @@ func main() {
 		SetDirection(tview.FlexRow).
 		AddItem(header, 3, 0, false).
 		AddItem(table, 0, 1, true).
-		AddItem(logs, 10, 0, false).
+		AddItem(logs, 0, 1, false).
 		AddItem(footer, 3, 0, false)
 
 	app.SetRoot(root, true)

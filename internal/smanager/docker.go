@@ -96,7 +96,7 @@ func (dh *dockerHandlerImpl) GetRunning(ctx context.Context) (map[string]struct{
 
 	running := make(map[string]struct{})
 	for _, item := range data {
-		if strings.HasPrefix(item.Status, "Running") {
+		if strings.HasPrefix(item.Status, "running") {
 			running[item.Name] = struct{}{}
 		}
 	}
