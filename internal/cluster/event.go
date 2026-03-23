@@ -115,17 +115,14 @@ func NewNodeStateEvent(node *Node, runningServices []string) *Event {
 }
 
 // NewHeartbeatEvent builds an Event from typed HeartbeatEventData.
-func NewHeartbeatEvent(d HeartbeatEventData) (*Event, error) {
-	if d.ID < 0 {
-		return nil, fmt.Errorf("%w: node id must be >= 0, got %d", ErrInvalidEventData, d.ID)
-	}
+func NewHeartbeatEvent(d HeartbeatEventData) *Event {
 	return &Event{
 		Type: HeartbeatEvent,
 		Data: map[string]any{
 			"id":        d.ID,
 			"timestamp": d.Timestamp,
 		},
-	}, nil
+	}
 }
 
 // NewRequestStateEvent builds a RequestStateEvent (carries no payload).

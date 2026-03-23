@@ -26,16 +26,16 @@ func simulateWireRoundTrip(t *testing.T, event *Event) *Event {
 }
 
 func TestNewNodeStateEvent_RoundTrip(t *testing.T) {
-	want := NodeStateEventData{
+	node := &Node{
 		ID:             2,
 		GatewayHealthy: true,
+		DRBDHealthy:    true,
+		ForceUnhealthy: false,
 		Role:           RolePrimary,
 	}
+	runningServices := []string{"svc-a", "svc-b"}
 
-	event, err := NewNodeStateEvent(want)
-	if err != nil {
-		t.Fatalf("NewNodeStateEvent: %v", err)
-	}
+	event := NewNodeStateEvent(node, runningServices)
 
 	decoded := simulateWireRoundTrip(t, event)
 
@@ -44,8 +44,20 @@ func TestNewNodeStateEvent_RoundTrip(t *testing.T) {
 		t.Fatalf("ParseNodeStateEventData: %v", err)
 	}
 
-	if got != want {
-		t.Errorf("got %+v, want %+v", got, want)
+	if got.ID != node.ID {
+		t.Errorf("ID = %d, want %d", got.ID, node.ID)
+	}
+	if got.GatewayHealthy != node.GatewayHealthy {
+		t.Errorf("GatewayHealthy = %v, want %v", got.GatewayHealthy, node.GatewayHealthy)
+	}
+	if got.DRBDHealthy != node.DRBDHealthy {
+		t.Errorf("DRBDHealthy = %v, want %v", got.DRBDHealthy, node.DRBDHealthy)
+	}
+	if got.ForcedUnhealthy != node.ForceUnhealthy {
+		t.Errorf("ForcedUnhealthy = %v, want %v", got.ForcedUnhealthy, node.ForceUnhealthy)
+	}
+	if got.Role != node.Role {
+		t.Errorf("Role = %v, want %v", got.Role, node.Role)
 	}
 }
 
@@ -55,10 +67,7 @@ func TestNewHeartbeatEvent_RoundTrip(t *testing.T) {
 		Timestamp: 1709000000,
 	}
 
-	event, err := NewHeartbeatEvent(want)
-	if err != nil {
-		t.Fatalf("NewHeartbeatEvent: %v", err)
-	}
+	event := NewHeartbeatEvent(want)
 
 	decoded := simulateWireRoundTrip(t, event)
 

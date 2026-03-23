@@ -88,7 +88,7 @@ func (m *mockFileSystem) PullRepo(repoPath string) error {
 const mockComposeYAML = `
 name: test-project
 services:
-  app1:
+  web:
     image: nginx:alpine
     restart: unless-stopped
     volumes:
@@ -104,7 +104,7 @@ networks:
 `
 
 type mockDockerHandler struct {
-	getRunningFunc     func(ctx context.Context) ([]string, error)
+	getRunningFunc     func(ctx context.Context) (map[string]struct{}, error)
 	getProjectFunc     func(composePath string) (*types.Project, error)
 	upFunc             func(ctx context.Context, project *types.Project) error
 	downFunc           func(ctx context.Context, project *types.Project) error
@@ -125,11 +125,11 @@ type createVolumeCall struct {
 	bindLocation string
 }
 
-func (m *mockDockerHandler) GetRunning(ctx context.Context) ([]string, error) {
+func (m *mockDockerHandler) GetRunning(ctx context.Context) (map[string]struct{}, error) {
 	if m.getRunningFunc != nil {
 		return m.getRunningFunc(ctx)
 	}
-	return nil, nil
+	return map[string]struct{}{}, nil
 }
 
 func (m *mockDockerHandler) GetProject(composePath string) (*types.Project, error) {

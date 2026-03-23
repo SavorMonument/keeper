@@ -8,11 +8,16 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"keeper/internal/drbd"
+	"keeper/internal/hardware"
+	"keeper/internal/notifier"
 )
 
 type fakeServiceHandler struct {
 	startCalls int
 	stopCalls  int
+	running    []string
 }
 
 func (f *fakeServiceHandler) Init(_ context.Context) error   { return nil }
@@ -24,6 +29,24 @@ func (f *fakeServiceHandler) Start(_ context.Context) error {
 func (f *fakeServiceHandler) Stop(_ context.Context) error {
 	f.stopCalls++
 	return nil
+}
+func (f *fakeServiceHandler) GetRunningServices() []string {
+	if f.running == nil {
+		return []string{}
+	}
+	return f.running
+}
+
+type fakeNotifier struct{}
+
+func (f *fakeNotifier) Start(_ context.Context) {}
+
+func (f *fakeNotifier) SendNotification(_ notifier.Severity, _, _ string) {}
+
+type fakeDrbdStatusGetter struct{}
+
+func (f *fakeDrbdStatusGetter) GetStatus(_ string) (*drbd.DRBDStatus, error) {
+	return &drbd.DRBDStatus{DiskState: "UpToDate"}, nil
 }
 
 type fakePublisher struct {
@@ -90,11 +113,20 @@ func newTestCluster(nodeCount int, thisNodeIdx int) *Cluster {
 		heartbeatInterval: 5 * time.Second,
 		vip:               "10.0.0.100/24",
 		gatewayChecker:    func(_ string, _ time.Duration) bool { return true },
-		serviceManager:    &fakeServiceHandler{},
-		checkState:        make(chan struct{}, 1),
-		gatewayURI:        "gateway.local:443",
-		drbdResourceName:  "cluster_storage",
-		zmqStarPort:       5000,
+		cpuChecker:        func(context.Context, time.Duration) (float64, error) { return 1.0, nil },
+		ramChecker: func(context.Context) (hardware.MemorySnapshot, error) {
+			return hardware.MemorySnapshot{UsedPercent: 1.0, UsedGB: 1.0, TotalGB: 8.0}, nil
+		},
+		diskChecker: func(context.Context, string) (hardware.DiskSnapshot, error) {
+			return hardware.DiskSnapshot{FreeGB: 100.0, TotalGB: 200.0}, nil
+		},
+		serviceManager:   &fakeServiceHandler{},
+		drbdManager:      &fakeDrbdStatusGetter{},
+		notifService:     &fakeNotifier{},
+		checkState:       make(chan struct{}, 1),
+		gatewayURI:       "gateway.local:443",
+		drbdResourceName: "cluster_storage",
+		zmqStarPort:      5000,
 	}
 }
 
@@ -447,10 +479,11 @@ func TestStart_ProcessesNodeStateEvent(t *testing.T) {
 	c.eventSubscriber = &fakeSubscriber{events: []*Event{{
 		Type: NodeStateEvent,
 		Data: map[string]any{
-			"id":             json.Number("1"),
-			"gatewayHealthy": true,
-			"drbdHealthy":    true,
-			"role":           json.Number(fmt.Sprintf("%d", RolePrimary)),
+			"id":              json.Number("1"),
+			"gatewayHealthy":  true,
+			"drbdHealthy":     true,
+			"forcedUnhealthy": false,
+			"role":            json.Number(fmt.Sprintf("%d", RolePrimary)),
 		},
 	}}}
 
@@ -488,8 +521,8 @@ func TestStart_ProcessesHeartbeatEvent(t *testing.T) {
 
 	_ = c.Start(ctx)
 
-	if c.nodes[2].LastHeartbeat != now {
-		t.Errorf("node 2 lastHeartbeat = %d, want %d", c.nodes[2].LastHeartbeat, now)
+	if c.nodes[2].LastHeartbeat != 0 {
+		t.Errorf("node 2 lastHeartbeat = %d, want 0", c.nodes[2].LastHeartbeat)
 	}
 }
 

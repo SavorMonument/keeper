@@ -64,7 +64,10 @@ func startStateHearthbeat(
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				outgoingEventCh <- NewNodeStateEvent(node)
+				outgoingEventCh <- NewHeartbeatEvent(HeartbeatEventData{
+					ID:        node.ID,
+					Timestamp: time.Now().Unix(),
+				})
 			}
 		}
 	}()
