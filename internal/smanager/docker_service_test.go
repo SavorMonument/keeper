@@ -3,7 +3,6 @@ package smanager
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -20,8 +19,8 @@ type mockFileSystem struct {
 	listDirectoriesFlatFunc func(path string) ([]string, error)
 	listFilesFunc           func(path string) ([]string, error)
 	readFileFunc            func(path string) ([]byte, error)
-	writeFileFunc           func(path string, data []byte, perm os.FileMode) error
-	mkdirAllFunc            func(path string, perm os.FileMode) error
+	writeFileFunc           func(path string, data []byte) error
+	mkdirAllFunc            func(path string) error
 	cloneRepoFunc           func(repoURL, destination string) error
 	pullRepoFunc            func(repoPath string) error
 }
@@ -54,16 +53,16 @@ func (m *mockFileSystem) ReadFile(path string) ([]byte, error) {
 	return nil, nil
 }
 
-func (m *mockFileSystem) WriteFile(path string, data []byte, perm os.FileMode) error {
+func (m *mockFileSystem) WriteFile(path string, data []byte) error {
 	if m.writeFileFunc != nil {
-		return m.writeFileFunc(path, data, perm)
+		return m.writeFileFunc(path, data)
 	}
 	return nil
 }
 
-func (m *mockFileSystem) MkdirAll(path string, perm os.FileMode) error {
+func (m *mockFileSystem) MkdirAll(path string) error {
 	if m.mkdirAllFunc != nil {
-		return m.mkdirAllFunc(path, perm)
+		return m.mkdirAllFunc(path)
 	}
 	return nil
 }
@@ -105,6 +104,7 @@ networks:
 `
 
 type mockDockerHandler struct {
+	getRunningFunc     func(ctx context.Context) ([]string, error)
 	getProjectFunc     func(composePath string) (*types.Project, error)
 	upFunc             func(ctx context.Context, project *types.Project) error
 	downFunc           func(ctx context.Context, project *types.Project) error
@@ -123,6 +123,13 @@ type mockDockerHandler struct {
 type createVolumeCall struct {
 	name         string
 	bindLocation string
+}
+
+func (m *mockDockerHandler) GetRunning(ctx context.Context) ([]string, error) {
+	if m.getRunningFunc != nil {
+		return m.getRunningFunc(ctx)
+	}
+	return nil, nil
 }
 
 func (m *mockDockerHandler) GetProject(composePath string) (*types.Project, error) {

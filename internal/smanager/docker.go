@@ -2,6 +2,7 @@ package smanager
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -68,6 +69,39 @@ func (dh *dockerHandlerImpl) GetProject(composePath string) (*types.Project, err
 		},
 	}
 	return loader.LoadWithContext(context.Background(), config)
+}
+
+// GetRunning returns unique Docker Compose project names that currently have
+// at least one running container.
+func (dh *dockerHandlerImpl) GetRunning(ctx context.Context) (map[string]struct{}, error) {
+	cmd := exec.CommandContext(ctx, dh.dockerBin,
+		"compose",
+		"ls",
+		"--format",
+		"json",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("docker ps for running compose projects: %w\n%s", err, out)
+	}
+
+	data := []struct {
+		Name   string `json:"Name"`
+		Status string `json:"Status"`
+	}{}
+
+	if err := json.Unmarshal(out, &data); err != nil {
+		return nil, fmt.Errorf("parse docker compose ls output: %w", err)
+	}
+
+	running := make(map[string]struct{})
+	for _, item := range data {
+		if strings.HasPrefix(item.Status, "Running") {
+			running[item.Name] = struct{}{}
+		}
+	}
+
+	return running, nil
 }
 
 func (dh *dockerHandlerImpl) Up(ctx context.Context, project *types.Project) error {

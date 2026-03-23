@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 )
 
 type DrbdManager interface {
@@ -102,6 +104,11 @@ func (sm *ServiceManager) tryRollBack(rollbackFuncs []func() error) {
 			slog.Error("rollback failed, continuing...", "error", err)
 		}
 	}
+}
+
+func (sm *ServiceManager) GetRunningServices() []string {
+	running := sm.dockerServiceManager.GetRunning()
+	return slices.Sorted(maps.Keys(running))
 }
 
 func (sm *ServiceManager) Start(ctx context.Context) error {

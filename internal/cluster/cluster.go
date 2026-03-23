@@ -34,11 +34,6 @@ type DrbdStatusGetter interface {
 	GetStatus(resource string) (*drbd.DRBDStatus, error)
 }
 
-type ClusterServiceManager interface {
-	StartServices() error
-	StopServices() error
-}
-
 // InterfaceAddrFunc returns the list of network interface addresses.
 type InterfaceAddrFunc func() ([]net.Addr, error)
 
@@ -79,6 +74,7 @@ type ServiceHandler interface {
 	Update(context.Context) error
 	Start(context.Context) error
 	Stop(context.Context) error
+	GetRunningServices() []string
 }
 
 type Cluster struct {
@@ -604,7 +600,9 @@ func (c *Cluster) shouldPromote() bool {
 }
 
 func (c *Cluster) sendStateToNodes(outgoingEventCh chan<- *Event) {
-	outgoingEventCh <- NewNodeStateEvent(c.nodes[c.thisNode])
+	services := c.serviceManager.GetRunningServices()
+
+	outgoingEventCh <- NewNodeStateEvent(c.nodes[c.thisNode], services)
 }
 
 func (c *Cluster) sendRequestStates(outgoingEventCh chan<- *Event) {

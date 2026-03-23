@@ -3,6 +3,8 @@ package cluster
 import (
 	"encoding/json"
 	"fmt"
+
+	"keeper/internal/hardware"
 )
 
 type ExternalCommand int
@@ -56,11 +58,15 @@ type Event struct {
 
 // NodeStateEventData is the typed payload for NodeStateEvent.
 type NodeStateEventData struct {
-	ID              int  `json:"id"`
-	GatewayHealthy  bool `json:"gatewayHealthy"`
-	DRBDHealthy     bool `json:"drbdHealthy"`
-	ForcedUnhealthy bool `json:"forcedUnhealthy"`
-	Role            Role `json:"role"`
+	ID              int                              `json:"id"`
+	GatewayHealthy  bool                             `json:"gateway_healthy"`
+	DRBDHealthy     bool                             `json:"drbd_healthy"`
+	ForcedUnhealthy bool                             `json:"forced_unhealthy"`
+	Role            Role                             `json:"role"`
+	CPUSnapshot     float64                          `json:"cpu_snapshot"`
+	MemorySnapshot  hardware.MemorySnapshot          `json:"memory_snapshot"`
+	DiskSnapshots   map[string]hardware.DiskSnapshot `json:"disk_snapshots"`
+	RunningServices []string                         `json:"running_services"`
 }
 
 // HeartbeatEventData is the typed payload for HeartbeatEvent.
@@ -91,7 +97,7 @@ func NewExternalCommandEvent(d ExternalCommandEventData) (*Event, error) {
 	}, nil
 }
 
-func NewNodeStateEvent(node *Node) *Event {
+func NewNodeStateEvent(node *Node, runningServices []string) *Event {
 	return &Event{
 		Type: NodeStateEvent,
 		Data: map[string]any{
@@ -100,6 +106,10 @@ func NewNodeStateEvent(node *Node) *Event {
 			"drbdHealthy":     node.DRBDHealthy,
 			"forcedUnhealthy": node.ForceUnhealthy,
 			"role":            int(node.Role),
+			"cpuSnapshot":     node.CPUSnapshot,
+			"memorySnapshot":  node.MemorySnapshot,
+			"diskSnapshots":   node.DiskSnapshots,
+			"runningServices": runningServices,
 		},
 	}
 }

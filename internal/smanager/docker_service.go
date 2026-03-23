@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"text/template"
+	"time"
 
 	"keeper/internal/mslice"
 
@@ -34,6 +35,7 @@ type fileSystem interface {
 }
 
 type dockerHandler interface {
+	GetRunning(ctx context.Context) (map[string]struct{}, error)
 	GetProject(composePath string) (*types.Project, error)
 	Up(ctx context.Context, project *types.Project) error
 	Down(ctx context.Context, project *types.Project) error
@@ -53,6 +55,7 @@ type DockerServiceManager struct {
 	caCertPath    string
 	caKeyPath     string
 	managedApps   map[string]*types.Project
+	runningApps   map[string]struct{}
 	isStarted     bool
 
 	// certGenerator allows tests to inject a fake cert generation function.
@@ -104,7 +107,34 @@ func (sm *DockerServiceManager) Init(ctx context.Context) error {
 		return fmt.Errorf("failed to initialize services repository: %w", err)
 	}
 
+	sm.startServiceChecker(ctx)
+
 	return sm.Update(ctx)
+}
+
+func (sm *DockerServiceManager) startServiceChecker(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				running, err := sm.dockerHandler.GetRunning(ctx)
+				if err != nil {
+					slog.Error("Failed to get running containers", "error", err)
+					continue
+				}
+				sm.runningApps = running
+			}
+		}
+	}()
+}
+
+func (sm *DockerServiceManager) GetRunning() map[string]struct{} {
+	return sm.runningApps
 }
 
 func (sm *DockerServiceManager) Start(ctx context.Context) error {
