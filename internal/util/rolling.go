@@ -32,3 +32,14 @@ func (rs *RollingSlice[T]) Count(target T) int {
 	}
 	return count
 }
+
+func (rs *RollingSlice[T]) AsSlice() []T {
+	result := make([]T, len(rs.slice))
+	amount := copy(result, rs.slice[rs.index:])
+	copy(result[amount:], rs.slice[:rs.index])
+	return result
+}
+
+func (rs *RollingSlice[T]) Len() int {
+	return len(rs.slice)
+}

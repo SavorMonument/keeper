@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -16,6 +15,7 @@ import (
 	"keeper/internal/cluster"
 	"keeper/internal/config"
 	"keeper/internal/hardware"
+	"keeper/internal/util"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/pebbe/zmq4"
@@ -48,17 +48,16 @@ func (n *nodeView) isHealthy() bool {
 
 type dashboardModel struct {
 	mu      sync.RWMutex
-	nodes   map[int]*nodeView
-	order   []int
-	logText []string
+	nodes   []*nodeView
+	logText util.RollingSlice[string]
 	started time.Time
 }
 
 func newDashboardModel(cfg *config.Config) *dashboardModel {
 	m := &dashboardModel{
-		nodes:   make(map[int]*nodeView, len(cfg.Nodes)),
-		order:   make([]int, 0, len(cfg.Nodes)),
+		nodes:   make([]*nodeView, len(cfg.Nodes)),
 		started: time.Now(),
+		logText: *util.NewRollingSlice[string](maxLogLines),
 	}
 
 	for i, n := range cfg.Nodes {
@@ -68,10 +67,8 @@ func newDashboardModel(cfg *config.Config) *dashboardModel {
 			IP:       n.IP,
 			Role:     cluster.RoleUnknown,
 		}
-		m.order = append(m.order, i)
 	}
 
-	sort.Ints(m.order)
 	return m
 }
 
@@ -83,30 +80,17 @@ func (m *dashboardModel) updateNodeFromStateEvent(event *cluster.Event) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	node, ok := m.nodes[typed.ID]
-	if !ok {
-		node = &nodeView{ID: typed.ID}
-		m.nodes[typed.ID] = node
-		m.order = append(m.order, typed.ID)
-		sort.Ints(m.order)
-	}
+	node := m.nodes[typed.ID]
 
 	node.Role = typed.Role
 	node.GatewayHealthy = typed.GatewayHealthy
 	node.DRBDHealthy = typed.DRBDHealthy
 	node.ForcedUnhealthy = typed.ForcedUnhealthy
-	node.CPUSnapshot = readFloat(event.Data["cpuSnapshot"])
-	node.MemorySnapshot = readMemorySnapshot(event.Data["memorySnapshot"])
-	node.DiskSnapshots = readDiskSnapshots(event.Data["diskSnapshots"])
-	node.RunningServices = readStringSlice(event.Data["runningServices"])
+	node.CPUSnapshot = typed.CPUSnapshot
+	node.MemorySnapshot = typed.MemorySnapshot
+	node.DiskSnapshots = typed.DiskSnapshots
+	node.RunningServices = typed.RunningServices
 	node.LastUpdate = time.Now()
-
-	if host, ok := event.Data["hostname"].(string); ok && host != "" {
-		node.Hostname = host
-	}
-	if ip, ok := event.Data["ip"].(string); ok && ip != "" {
-		node.IP = ip
-	}
 
 	return nil
 }
@@ -119,14 +103,7 @@ func (m *dashboardModel) updateNodeFromHearthbeatEvent(event *cluster.Event) err
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	node, ok := m.nodes[typed.ID]
-	if !ok {
-		node = &nodeView{ID: typed.ID}
-		m.nodes[typed.ID] = node
-		m.order = append(m.order, typed.ID)
-		sort.Ints(m.order)
-	}
-
+	node := m.nodes[typed.ID]
 	node.LastUpdate = time.Unix(typed.Timestamp, 0)
 
 	return nil
@@ -137,111 +114,14 @@ func (m *dashboardModel) appendLogf(format string, args ...any) {
 	defer m.mu.Unlock()
 
 	line := fmt.Sprintf("%s %s", time.Now().Format("15:04:05"), fmt.Sprintf(format, args...))
-	m.logText = append(m.logText, line)
-	if len(m.logText) > maxLogLines {
-		m.logText = m.logText[len(m.logText)-maxLogLines:]
-	}
+
+	m.logText.Add(line)
 }
 
 func (m *dashboardModel) snapshot() ([]*nodeView, []string, time.Time) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-
-	nodes := make([]*nodeView, 0, len(m.order))
-	for _, id := range m.order {
-		if n, ok := m.nodes[id]; ok {
-			copyNode := *n
-			copyNode.RunningServices = append([]string(nil), n.RunningServices...)
-			copyNode.DiskSnapshots = append([]hardware.DiskSnapshot(nil), n.DiskSnapshots...)
-			nodes = append(nodes, &copyNode)
-		}
-	}
-
-	logs := append([]string(nil), m.logText...)
-	return nodes, logs, m.started
-}
-
-func (m *dashboardModel) healthyForID(id int) bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	n, ok := m.nodes[id]
-	if !ok {
-		return false
-	}
-	return n.isHealthy()
-}
-
-func readFloat(v any) float64 {
-	switch n := v.(type) {
-	case float64:
-		return n
-	case float32:
-		return float64(n)
-	case int:
-		return float64(n)
-	case int64:
-		return float64(n)
-	case json.Number:
-		f, err := n.Float64()
-		if err == nil {
-			return f
-		}
-	}
-	return 0
-}
-
-func readMemorySnapshot(v any) hardware.MemorySnapshot {
-	m, ok := v.(map[string]any)
-	if !ok {
-		return hardware.MemorySnapshot{}
-	}
-
-	return hardware.MemorySnapshot{
-		UsedPercent: readFloat(m["UsedPercent"]),
-		UsedGB:      readFloat(m["UsedGB"]),
-		TotalGB:     readFloat(m["TotalGB"]),
-	}
-}
-
-func readDiskSnapshots(v any) []hardware.DiskSnapshot {
-	raw, ok := v.([]any)
-	if !ok {
-		return nil
-	}
-
-	out := make([]hardware.DiskSnapshot, 0, len(raw))
-	for _, item := range raw {
-		m, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		out = append(out, hardware.DiskSnapshot{
-			UsedPercent: readFloat(m["UsedPercent"]),
-			FreeGB:      readFloat(m["FreeGB"]),
-			TotalGB:     readFloat(m["TotalGB"]),
-		})
-	}
-
-	return out
-}
-
-func readStringSlice(v any) []string {
-	raw, ok := v.([]any)
-	if !ok {
-		if direct, ok := v.([]string); ok {
-			return append([]string(nil), direct...)
-		}
-		return nil
-	}
-
-	out := make([]string, 0, len(raw))
-	for _, item := range raw {
-		if s, ok := item.(string); ok {
-			out = append(out, s)
-		}
-	}
-	return out
+	return m.nodes, m.logText.AsSlice(), m.started
 }
 
 func render(table *tview.Table, logView *tview.TextView, model *dashboardModel, staleAfter time.Duration) {
@@ -311,9 +191,9 @@ func render(table *tview.Table, logView *tview.TextView, model *dashboardModel, 
 			{text: emptyFallback(node.IP, "-"), color: tcell.ColorWhite},
 			{text: node.Role.String(), color: tcell.ColorLightSkyBlue},
 			{text: healthText, color: healthColor},
-			{text: boolText(node.GatewayHealthy), color: boolColor(node.GatewayHealthy)},
-			{text: boolText(node.DRBDHealthy), color: boolColor(node.DRBDHealthy)},
-			{text: boolText(node.ForcedUnhealthy), color: boolColor(!node.ForcedUnhealthy)},
+			{text: boolToText(node.GatewayHealthy), color: boolToColor(node.GatewayHealthy)},
+			{text: boolToText(node.DRBDHealthy), color: boolToColor(node.DRBDHealthy)},
+			{text: boolToText(node.ForcedUnhealthy), color: boolToColor(!node.ForcedUnhealthy)},
 			{text: fmt.Sprintf("%.1f", node.CPUSnapshot), color: tcell.ColorWhite},
 			{text: fmt.Sprintf("%.1f", node.MemorySnapshot.UsedPercent), color: tcell.ColorWhite},
 			{text: fmt.Sprintf("%.1f/%.1f", node.MemorySnapshot.UsedGB, node.MemorySnapshot.TotalGB), color: tcell.ColorWhite},
@@ -331,14 +211,14 @@ func render(table *tview.Table, logView *tview.TextView, model *dashboardModel, 
 	logView.ScrollToEnd()
 }
 
-func boolText(v bool) string {
+func boolToText(v bool) string {
 	if v {
 		return "YES"
 	}
 	return "NO"
 }
 
-func boolColor(v bool) tcell.Color {
+func boolToColor(v bool) tcell.Color {
 	if v {
 		return tcell.ColorGreen
 	}
@@ -537,7 +417,7 @@ func main() {
 				} else {
 					typed, parseErr := ev.ParseNodeStateEventData()
 					if parseErr == nil {
-						model.appendLogf("node %d update role=%s healthy=%t", typed.ID, typed.Role.String(), model.healthyForID(typed.ID))
+						model.appendLogf("node %d update role=%s healthy=%t", typed.ID, typed.Role.String(), model.nodes[typed.ID].isHealthy())
 					}
 				}
 				render(table, logs, model, staleAfter)

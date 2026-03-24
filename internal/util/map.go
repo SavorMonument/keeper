@@ -76,3 +76,44 @@ func MapBool(m map[string]any, key string) (bool, error) {
 	}
 	return b, nil
 }
+
+func MapFloat64(m map[string]any, key string) (float64, error) {
+	v, ok := m[key]
+	if !ok {
+		return 0, fmt.Errorf("missing key %q", key)
+	}
+	switch n := v.(type) {
+	case json.Number:
+		f, err := n.Float64()
+		if err != nil {
+			return 0, fmt.Errorf("key %q: %v", key, err)
+		}
+		return f, nil
+	case float64:
+		return n, nil
+	case int:
+		return float64(n), nil
+	default:
+		return 0, fmt.Errorf("key %q: unexpected type %T", key, v)
+	}
+}
+
+func MapStringSlice(m map[string]any, key string) ([]string, error) {
+	v, ok := m[key]
+	if !ok {
+		return nil, fmt.Errorf("missing key %q", key)
+	}
+	slice, ok := v.([]any)
+	if !ok {
+		return nil, fmt.Errorf("key %q: expected []any, got %T", key, v)
+	}
+	result := make([]string, len(slice))
+	for i, item := range slice {
+		str, ok := item.(string)
+		if !ok {
+			return nil, fmt.Errorf("key %q: expected string at index %d, got %T", key, i, item)
+		}
+		result[i] = str
+	}
+	return result, nil
+}

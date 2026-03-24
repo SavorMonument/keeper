@@ -12,15 +12,15 @@ import (
 )
 
 type MemorySnapshot struct {
-	UsedPercent float64
-	UsedGB      float64
-	TotalGB     float64
+	UsedPercent float64 `json:"used_percent"`
+	UsedGB      float64 `json:"used_gb"`
+	TotalGB     float64 `json:"total_gb"`
 }
 
 type DiskSnapshot struct {
-	UsedPercent float64
-	FreeGB      float64
-	TotalGB     float64
+	UsedPercent float64 `json:"used_percent"`
+	FreeGB      float64 `json:"free_gb"`
+	TotalGB     float64 `json:"total_gb"`
 }
 
 func GetCPUUsage(ctx context.Context, interval time.Duration) (float64, error) {

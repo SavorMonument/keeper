@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"fmt"
+	"log/slog"
 
 	"keeper/internal/hardware"
 	"keeper/internal/util"
@@ -58,15 +59,15 @@ type Event struct {
 
 // NodeStateEventData is the typed payload for NodeStateEvent.
 type NodeStateEventData struct {
-	ID              int                              `json:"id"`
-	GatewayHealthy  bool                             `json:"gateway_healthy"`
-	DRBDHealthy     bool                             `json:"drbd_healthy"`
-	ForcedUnhealthy bool                             `json:"forced_unhealthy"`
-	Role            Role                             `json:"role"`
-	CPUSnapshot     float64                          `json:"cpu_snapshot"`
-	MemorySnapshot  hardware.MemorySnapshot          `json:"memory_snapshot"`
-	DiskSnapshots   map[string]hardware.DiskSnapshot `json:"disk_snapshots"`
-	RunningServices []string                         `json:"running_services"`
+	ID              int                     `json:"id"`
+	GatewayHealthy  bool                    `json:"gateway_healthy"`
+	DRBDHealthy     bool                    `json:"drbd_healthy"`
+	ForcedUnhealthy bool                    `json:"forced_unhealthy"`
+	Role            Role                    `json:"role"`
+	CPUSnapshot     float64                 `json:"cpu_snapshot"`
+	MemorySnapshot  hardware.MemorySnapshot `json:"memory_snapshot"`
+	DiskSnapshots   []hardware.DiskSnapshot `json:"disk_snapshots"`
+	RunningServices []string                `json:"running_services"`
 }
 
 // HeartbeatEventData is the typed payload for HeartbeatEvent.
@@ -101,15 +102,15 @@ func NewNodeStateEvent(node *Node, runningServices []string) *Event {
 	return &Event{
 		Type: NodeStateEvent,
 		Data: map[string]any{
-			"id":              node.ID,
-			"gatewayHealthy":  node.GatewayHealthy,
-			"drbdHealthy":     node.DRBDHealthy,
-			"forcedUnhealthy": node.ForceUnhealthy,
-			"role":            int(node.Role),
-			"cpuSnapshot":     node.CPUSnapshot,
-			"memorySnapshot":  node.MemorySnapshot,
-			"diskSnapshots":   node.DiskSnapshots,
-			"runningServices": runningServices,
+			"id":               node.ID,
+			"gateway_healthy":  node.GatewayHealthy,
+			"drbd_healthy":     node.DRBDHealthy,
+			"forced_unhealthy": node.ForceUnhealthy,
+			"role":             int(node.Role),
+			"cpu_snapshot":     node.CPUSnapshot,
+			"memory_snapshot":  node.MemorySnapshot,
+			"disk_snapshots":   node.DiskSnapshots,
+			"running_services": runningServices,
 		},
 	}
 }
@@ -140,6 +141,7 @@ func (e *Event) ParseNodeStateEventData() (NodeStateEventData, error) {
 			ErrInvalidEventData, NodeStateEvent, e.Type,
 		)
 	}
+	slog.Debug("Parsing NodeStateEvent data", "data", e.Data)
 
 	id, err := util.MapInt(e.Data, "id")
 	if err != nil {
@@ -149,19 +151,19 @@ func (e *Event) ParseNodeStateEventData() (NodeStateEventData, error) {
 		return NodeStateEventData{}, fmt.Errorf("%w: node id must be >= 0, got %d", ErrInvalidEventData, id)
 	}
 
-	gw, err := util.MapBool(e.Data, "gatewayHealthy")
+	gw, err := util.MapBool(e.Data, "gateway_healthy")
 	if err != nil {
-		return NodeStateEventData{}, fmt.Errorf("%w: field \"gatewayHealthy\": %v", ErrInvalidEventData, err)
+		return NodeStateEventData{}, fmt.Errorf("%w: field \"gateway_healthy\": %v", ErrInvalidEventData, err)
 	}
 
-	drbd, err := util.MapBool(e.Data, "drbdHealthy")
+	drbd, err := util.MapBool(e.Data, "drbd_healthy")
 	if err != nil {
-		return NodeStateEventData{}, fmt.Errorf("%w: field \"drbdHealthy\": %v", ErrInvalidEventData, err)
+		return NodeStateEventData{}, fmt.Errorf("%w: field \"drbd_healthy\": %v", ErrInvalidEventData, err)
 	}
 
-	forcedUnhealthy, err := util.MapBool(e.Data, "forcedUnhealthy")
+	forcedUnhealthy, err := util.MapBool(e.Data, "forced_unhealthy")
 	if err != nil {
-		return NodeStateEventData{}, fmt.Errorf("%w: field \"forcedUnhealthy\": %v", ErrInvalidEventData, err)
+		return NodeStateEventData{}, fmt.Errorf("%w: field \"forced_unhealthy\": %v", ErrInvalidEventData, err)
 	}
 
 	roleInt, err := util.MapInt(e.Data, "role")
@@ -173,13 +175,103 @@ func (e *Event) ParseNodeStateEventData() (NodeStateEventData, error) {
 		return NodeStateEventData{}, fmt.Errorf("%w: invalid role %d", ErrInvalidEventData, roleInt)
 	}
 
+	cpuSnapshot, err := util.MapFloat64(e.Data, "cpu_snapshot")
+	if err != nil {
+		cpuSnapshot = 0
+	}
+
+	memorySnapshotMap, err := mapMemorySnapshot(e.Data, "memory_snapshot")
+	if err != nil {
+		memorySnapshotMap = hardware.MemorySnapshot{}
+	}
+
+	diskSnapshots, err := mapDiskSnapshots(e.Data, "disk_snapshots")
+	if err != nil {
+		diskSnapshots = nil
+	}
+
+	runningServicesVal, err := util.MapStringSlice(e.Data, "running_services")
+	if err != nil {
+		runningServicesVal = make([]string, 0)
+	}
+
 	return NodeStateEventData{
 		ID:              id,
 		GatewayHealthy:  gw,
 		DRBDHealthy:     drbd,
 		ForcedUnhealthy: forcedUnhealthy,
 		Role:            role,
+		CPUSnapshot:     cpuSnapshot,
+		MemorySnapshot:  memorySnapshotMap,
+		DiskSnapshots:   diskSnapshots,
+		RunningServices: runningServicesVal,
 	}, nil
+}
+
+func mapMemorySnapshot(m map[string]any, key string) (hardware.MemorySnapshot, error) {
+	val, ok := m[key].(map[string]any)
+	if !ok {
+		return hardware.MemorySnapshot{}, fmt.Errorf("%w: field %q: expected MemorySnapshot, got %T", ErrInvalidEventData, key, m[key])
+	}
+
+	usedPercent, err := util.MapFloat64(val, "used_percent")
+	if err != nil {
+		return hardware.MemorySnapshot{}, fmt.Errorf("%w: field \"used_percent\": %v", ErrInvalidEventData, err)
+	}
+
+	usedGB, err := util.MapFloat64(val, "used_gb")
+	if err != nil {
+		return hardware.MemorySnapshot{}, fmt.Errorf("%w: field \"used_gb\": %v", ErrInvalidEventData, err)
+	}
+
+	totalGB, err := util.MapFloat64(val, "total_gb")
+	if err != nil {
+		return hardware.MemorySnapshot{}, fmt.Errorf("%w: field \"total_gb\": %v", ErrInvalidEventData, err)
+	}
+
+	return hardware.MemorySnapshot{
+		UsedPercent: usedPercent,
+		UsedGB:      usedGB,
+		TotalGB:     totalGB,
+	}, nil
+}
+
+func mapDiskSnapshots(m map[string]any, key string) ([]hardware.DiskSnapshot, error) {
+	val, ok := m[key].([]any)
+	if !ok {
+		return nil, fmt.Errorf("%w: field %q: expected []map[string]any, got %T", ErrInvalidEventData, key, m[key])
+	}
+
+	results := make([]hardware.DiskSnapshot, 0)
+	for _, diskVal := range val {
+		diskMap, ok := diskVal.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("%w: expected DiskSnapshot, got %T", ErrInvalidEventData, diskVal)
+		}
+
+		usedPercent, err := util.MapFloat64(diskMap, "used_percent")
+		if err != nil {
+			return nil, fmt.Errorf("%w: field \"UsedPercent\": %v", ErrInvalidEventData, err)
+		}
+
+		freeGB, err := util.MapFloat64(diskMap, "free_gb")
+		if err != nil {
+			return nil, fmt.Errorf("%w: field \"FreeGB\": %v", ErrInvalidEventData, err)
+		}
+
+		totalGB, err := util.MapFloat64(diskMap, "total_gb")
+		if err != nil {
+			return nil, fmt.Errorf("%w: field \"TotalGB\": %v", ErrInvalidEventData, err)
+		}
+
+		results = append(results, hardware.DiskSnapshot{
+			UsedPercent: usedPercent,
+			FreeGB:      freeGB,
+			TotalGB:     totalGB,
+		})
+
+	}
+	return results, nil
 }
 
 // ParseHeartbeatEventData extracts typed data from a HeartbeatEvent.
