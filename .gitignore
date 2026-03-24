@@ -1,5 +1,5 @@
 .env
 bin/
 inventory.yml
-./config.yml
+config.yml
 certs/
