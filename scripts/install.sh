@@ -103,10 +103,8 @@ elif [ "$1" == "deploy_fast" ]; then
     ssh root@$ip "systemctl stop keeper"
     scp "${SCRIPT_DIR}/../config.yml" root@$ip:/opt/keeper/
     scp "${SCRIPT_DIR}/../bin/keeper" root@$ip:/opt/keeper/
-    scp "${SCRIPT_DIR}/../bin/keeperadm" root@$ip:/usr/bin/keeperadm
     scp "${SCRIPT_DIR}/../bin/keepertui" root@$ip:/usr/bin/keepertui
     ssh root@$ip "chmod +x /opt/keeper"
-    ssh root@$ip "chmod +x /usr/bin/keeperadm"
     ssh root@$ip "chmod +x /usr/bin/keepertui"
     ssh root@$ip "systemctl start keeper"
   }
