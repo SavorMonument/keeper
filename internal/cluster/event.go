@@ -334,7 +334,7 @@ func (e *Event) ParseExternalCommandEventData() (ExternalCommandEventData, error
 }
 
 func isValidRole(r Role) bool {
-	return r >= RoleUnknown && r <= RoleWitness
+	return r >= RoleUnreachable && r <= RoleWitness
 }
 
 func isValidExternalCommand(c ExternalCommand) bool {

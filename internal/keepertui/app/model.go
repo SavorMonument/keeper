@@ -51,7 +51,7 @@ func newDashboardModelFromConfig(cfg *config.Config) *dashboardModel {
 			ID:       i,
 			Hostname: n.Name,
 			IP:       n.IP,
-			Role:     cluster.RoleUnknown,
+			Role:     cluster.RoleUnreachable,
 		}
 	}
 

@@ -108,7 +108,7 @@ func newTestCluster(nodeCount int, thisNodeIdx int) *Cluster {
 	return &Cluster{
 		nodes:             nodes,
 		thisNode:          thisNodeIdx,
-		state:             StateUnknown,
+		state:             StateUnreachable,
 		gatewayAsWitness:  true,
 		heartbeatInterval: 5 * time.Second,
 		vip:               "10.0.0.100/24",

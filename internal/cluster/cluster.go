@@ -12,9 +12,9 @@ import (
 	"keeper/internal/config"
 	"keeper/internal/drbd"
 	"keeper/internal/hardware"
-	"keeper/internal/util"
 	"keeper/internal/notifier"
 	"keeper/internal/smanager"
+	"keeper/internal/util"
 )
 
 const (
@@ -82,7 +82,7 @@ type Cluster struct {
 	nodes          []*Node
 	serviceManager ServiceHandler
 	drbdManager    DrbdStatusGetter
-	thisNode       int
+	thisNode       *NodeProxy
 	state          State
 	notifService   Notifier
 	checkState     chan struct{}
@@ -151,7 +151,7 @@ func NewClusterFromConfig(config *config.Config) (*Cluster, error) {
 
 	notifService, error := notifier.NewNotifierServiceFromConfig(config, thisNodeID)
 	if error != nil {
-		slog.Warn("Failed to initialize notification service, continuing without notifications", "error", error)
+		return nil, fmt.Errorf("failed to initialize notification service: %w", error)
 	}
 
 	drbdManager := drbd.DrbdService{}
@@ -181,8 +181,8 @@ func NewClusterFromConfig(config *config.Config) (*Cluster, error) {
 		serviceManager: serviceManager,
 		drbdManager:    &drbdManager,
 		storagePath:    config.Cluster.StoragePath,
-		state:          StateUnknown,
-		thisNode:       thisNodeID,
+		state:          StateUnreachable,
+		thisNode:       NewNodeProxy(nodes[thisNodeID]),
 		checkState:     make(chan struct{}, 1),
 		notifService:   notifService,
 		// serviceManager: smanager.NewServiceManager(),
@@ -265,7 +265,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 				slog.Error("Failed to get CPU usage", "error", err)
 				return false
 			}
-			c.nodes[c.thisNode].CPUSnapshot = cpuProc
+			c.thisNode.SetCPUSnapshot(cpuProc)
 			return cpuProc < CPUUsageThreshold
 		},
 		3, 6*time.Second)
@@ -280,7 +280,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 				slog.Error("Failed to get RAM usage", "error", err)
 				return false
 			}
-			c.nodes[c.thisNode].MemorySnapshot = ramProc
+			c.thisNode.SetMemorySnapshot(ramProc)
 			return ramProc.UsedPercent < RAMUsageThreshold
 		},
 		3, 5*time.Second)
@@ -295,7 +295,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 				slog.Error("Failed to get root disk usage", "error", err)
 				return false
 			}
-			c.nodes[c.thisNode].DiskSnapshots = []hardware.DiskSnapshot{diskProc}
+			c.thisNode.SetDiskSnapshots([]hardware.DiskSnapshot{diskProc})
 			return diskProc.FreeGB > DiskMinRequiredSpaceGB
 		},
 		3, 10*time.Second)
@@ -325,19 +325,19 @@ func (c *Cluster) Start(ctx context.Context) error {
 
 	// Start cluster event publisher
 	if c.eventPublisher == nil {
-		zmqPublisher, err := NewZMQPublisher(c.nodes[c.thisNode].IP, c.zmqStarPort+c.thisNode)
+		zmqPublisher, err := NewZMQPublisher(c.thisNode.IP(), c.zmqStarPort+c.thisNode.ID())
 		if err != nil {
 			return fmt.Errorf("failed to create ZMQ socket: %w", err)
 		}
 		c.eventPublisher = zmqPublisher
 	}
-	outgoingEventCh := c.eventPublisher.Start(ctx, c.heartbeatInterval, c.thisNode)
+	outgoingEventCh := c.eventPublisher.Start(ctx, c.heartbeatInterval, c.thisNode.ID())
 
-	startStateHearthbeat(ctx, c.nodes[c.thisNode], outgoingEventCh)
+	startStateHearthbeat(ctx, c.thisNode.ID(), outgoingEventCh)
 
 	// Start cluster event subscriber and heartbeat
 	if c.eventSubscriber == nil {
-		es, err := NewZMQSubscriber(c.nodes, c.thisNode, c.zmqStarPort)
+		es, err := NewZMQSubscriber(c.nodes, c.thisNode.ID(), c.zmqStarPort)
 		if err != nil {
 			return fmt.Errorf("failed to create ZMQ socket: %w", err)
 		}
@@ -353,8 +353,6 @@ func (c *Cluster) Start(ctx context.Context) error {
 
 	slog.Debug("Entering main cluster loop")
 	for {
-		c.nodes[c.thisNode].LastHeartbeat = time.Now().Unix()
-
 		select {
 		case <-ctx.Done():
 			if ctx.Err() != nil {
@@ -364,62 +362,66 @@ func (c *Cluster) Start(ctx context.Context) error {
 		case cpuHealth := <-cpuStatusChan:
 			slog.Warn("Received CPU health change",
 				"isHealthy", cpuHealth,
-				"usage", fmt.Sprintf("%.2f%%", c.nodes[c.thisNode].CPUSnapshot),
+				"usage", fmt.Sprintf("%.2f%%", c.thisNode.CPUSnapshot()),
 			)
 			msg := fmt.Sprintf("Healthy: %t\nUsage: %.2f%%",
 				cpuHealth,
-				c.nodes[c.thisNode].CPUSnapshot,
+				c.thisNode.CPUSnapshot(),
 			)
 			c.notifService.SendNotification(notifier.High, "CPU health change", msg)
 		case ramHealth := <-ramStatusChan:
-			thisNode := c.nodes[c.thisNode]
+			memorySnapshot := c.thisNode.MemorySnapshot()
 			slog.Warn("Received RAM health change",
 				"isHealthy", ramHealth,
-				"usage", fmt.Sprintf("%.2f/%.2f", thisNode.MemorySnapshot.UsedGB, thisNode.MemorySnapshot.TotalGB),
+				"usage", fmt.Sprintf("%.2f/%.2f", memorySnapshot.UsedGB, memorySnapshot.TotalGB),
 			)
 			msg := fmt.Sprintf("Healthy: %t\nUsage: %.2f/%.2f GB",
 				ramHealth,
-				thisNode.MemorySnapshot.UsedGB,
-				thisNode.MemorySnapshot.TotalGB,
+				memorySnapshot.UsedGB,
+				memorySnapshot.TotalGB,
 			)
 			c.notifService.SendNotification(notifier.High, "RAM health change", msg)
 		case diskHealth := <-rootDiskStatusChan:
-			thisNode := c.nodes[c.thisNode]
+			diskSnapshot := c.thisNode.DiskSnapshots()[0]
 			slog.Warn("Received root disk health change",
 				"isHealthy", diskHealth,
 				"free_space",
-				fmt.Sprintf("%.2f GB", thisNode.DiskSnapshots[0].FreeGB),
-				"total_space", fmt.Sprintf("%.2f GB", thisNode.DiskSnapshots[0].TotalGB),
+				fmt.Sprintf("%.2f GB", diskSnapshot.FreeGB),
+				"total_space", fmt.Sprintf("%.2f GB", diskSnapshot.TotalGB),
 			)
 			msg := fmt.Sprintf("Healthy: %t\nFree space: %.2f GB\nTotal space: %.2f GB",
 				diskHealth,
-				thisNode.DiskSnapshots[0].FreeGB,
-				thisNode.DiskSnapshots[0].TotalGB,
+				diskSnapshot.FreeGB,
+				diskSnapshot.TotalGB,
 			)
 			c.notifService.SendNotification(notifier.High, "Root disk health change", msg)
 		case newState := <-gatewayStateChangeCh:
 			slog.Info("Received gateway state change", "isHealthy", newState)
 			c.notifService.SendNotification(notifier.Medium, "Gateway state change", fmt.Sprintf("healthy: %t", newState))
-			c.nodes[c.thisNode].GatewayHealthy = newState
-			c.sendStateToNodes(outgoingEventCh)
+			c.thisNode.SetGatewayHealth(
+				outgoingEventCh,
+				c.serviceManager,
+				newState)
 			slog.Log(ctx, TraceLevel, "Sent state update after gateway state change")
 			c.setCheckState()
 		case newState := <-drbdStatusCh:
 			slog.Info("Received DRBD status change", "isHealthy", newState)
 			c.notifService.SendNotification(notifier.Medium, "DRBD state change", fmt.Sprintf("healthy: %t", newState))
-			c.nodes[c.thisNode].DRBDHealthy = newState
-			c.sendStateToNodes(outgoingEventCh)
+			c.thisNode.SetDRBDHealth(
+				outgoingEventCh,
+				c.serviceManager,
+				newState)
 			slog.Log(ctx, TraceLevel, "Sent state update after DRBD status change")
 			c.setCheckState()
 		case event := <-clusterEventCh:
 			c.processClusterEvents(ctx, event, outgoingEventCh)
 		case <-nodeCheckTicker.C:
+			c.thisNode.broadcastNodeState(outgoingEventCh, c.serviceManager)
 			c.setCheckState()
 		case <-c.checkState:
 			if len(clusterEventCh) == 0 {
 				c.checkIfThisNodeNeedsAStateChange(ctx, outgoingEventCh)
 			}
-			c.sendStateToNodes(outgoingEventCh)
 		}
 		if c.debug {
 			c.DumpClusterToDisk("./cluster_state.json")
@@ -455,7 +457,7 @@ func (c *Cluster) processClusterEvents(ctx context.Context, event *Event, outgoi
 			"role", d.Role.String(),
 		)
 	case RequestStateEvent:
-		c.sendStateToNodes(outgoingEventCh)
+		c.thisNode.broadcastNodeState(outgoingEventCh, c.serviceManager)
 		slog.Log(ctx, TraceLevel, "Sent state update after receiving state request")
 	case ExtenalCommandEvent:
 		d, err := event.ParseExternalCommandEventData()
@@ -467,12 +469,16 @@ func (c *Cluster) processClusterEvents(ctx context.Context, event *Event, outgoi
 		switch d.Command {
 		case ForceUnhleathyECommand:
 			c.notifService.SendNotification(notifier.Low, "Node forced unhealthy", "This node has been forced unhealthy by an external command")
-			c.nodes[c.thisNode].ForceUnhealthy = true
-			c.sendStateToNodes(outgoingEventCh)
+			c.thisNode.SetForceUnhealthy(
+				outgoingEventCh,
+				c.serviceManager,
+				true)
 		case ForceUnhleathyClearECommand:
 			c.notifService.SendNotification(notifier.Low, "Node force unhealthy cleared", "This node is no longer forced unhealthy by an external command")
-			c.nodes[c.thisNode].ForceUnhealthy = false
-			c.sendStateToNodes(outgoingEventCh)
+			c.thisNode.SetForceUnhealthy(
+				outgoingEventCh,
+				c.serviceManager,
+				false)
 		default:
 			slog.Warn("Received unknown cluster command", "command", d.Command)
 		}
@@ -483,43 +489,39 @@ func (c *Cluster) stopServices(
 	ctx context.Context,
 	outgoingEventCh chan<- *Event,
 ) {
-	thisNode := c.nodes[c.thisNode]
-	slog.Warn("Demoting this node to secondary", "node_id", thisNode.ID)
+	slog.Warn("Demoting this node to secondary", "node_id", c.thisNode.ID())
 
 	if err := c.serviceManager.Stop(ctx); err != nil {
 		slog.Error("Failed to stop services", "error", err)
 		return
 	}
 
-	c.nodes[c.thisNode].Role = RoleSecondary
-	c.sendStateToNodes(outgoingEventCh)
-	slog.Log(ctx, TraceLevel, "Sent state update after demotion")
+	c.thisNode.SetRole(
+		outgoingEventCh,
+		c.serviceManager,
+		RoleSecondary)
 }
 
 func (c *Cluster) startServices(
 	ctx context.Context,
 	outgoingEventCh chan<- *Event,
 ) {
-	thisNode := c.nodes[c.thisNode]
-	slog.Info("This node is now healthy and was secondary, promoting", "node_id", thisNode)
-	c.nodes[c.thisNode].Role = RolePrimary
-	c.sendStateToNodes(outgoingEventCh)
+	slog.Info("This node is now healthy and was secondary, promoting", "node_id", c.thisNode.ID())
+	c.thisNode.SetRole(
+		outgoingEventCh,
+		c.serviceManager,
+		RolePrimary)
+
 	slog.Log(ctx, TraceLevel, "Sent state update after promotion")
 
 	if err := c.serviceManager.Start(ctx); err != nil {
 		slog.Error("Failed to start services", "error", err)
-		c.nodes[c.thisNode].Role = RoleSecondary
-		c.sendStateToNodes(outgoingEventCh)
+		c.thisNode.SetRole(
+			outgoingEventCh,
+			c.serviceManager,
+			RoleSecondary)
 		slog.Log(ctx, TraceLevel, "Sent state update after failed promotion")
 	}
-
-	// if err := c.serviceManager.Init(ctx); err != nil {
-	// 	slog.Error("Failed to initialize services", "error", err)
-	// }
-	//
-	// if err := c.serviceManager.Start(ctx); err != nil {
-	// 	slog.Error("Failed to start services", "error", err)
-	// }
 }
 
 func (c *Cluster) checkIfThisNodeNeedsAStateChange(
@@ -547,18 +549,18 @@ func (c *Cluster) checkIfThisNodeNeedsAStateChange(
 }
 
 func (c *Cluster) shouldDemote() bool {
-	if c.nodes[c.thisNode].Role != RolePrimary {
+	if c.thisNode.Role() != RolePrimary {
 		return false
 	}
 
 	// If cluster is unhealthy or this node is unhealthy
-	if c.state != StateHealthy || !c.nodes[c.thisNode].isHealthy() {
+	if c.state != StateHealthy || !c.thisNode.IsHealthy() {
 		return true
 	}
 
 	// If a secondary node with a higher priority is healthy
 	for idx, node := range c.nodes {
-		if idx == c.thisNode {
+		if idx == c.thisNode.ID() {
 			break
 		}
 
@@ -571,13 +573,12 @@ func (c *Cluster) shouldDemote() bool {
 }
 
 func (c *Cluster) shouldPromote() bool {
-	thisNode := c.nodes[c.thisNode]
 	// If the cluster or this node is not healthy, we do not promote
-	if !thisNode.isHealthy() || c.state != StateHealthy {
+	if !c.thisNode.IsHealthy() || c.state != StateHealthy {
 		return false
 	}
 	// If this node is not secondary, we do not promote
-	if thisNode.Role != RoleSecondary {
+	if c.thisNode.Role() != RoleSecondary {
 		return false
 	}
 	// If any other node is primary, we do not promote
@@ -589,21 +590,15 @@ func (c *Cluster) shouldPromote() bool {
 
 	for idx, node := range c.nodes {
 		// If we find a node that is healthy and has higher priority, we do not promote
-		if node.isHealthy() && idx != c.thisNode {
+		if node.isHealthy() && idx != c.thisNode.ID() {
 			return false
 		}
-		if idx == c.thisNode {
+		if idx == c.thisNode.ID() {
 			return true
 		}
 	}
 
 	return false
-}
-
-func (c *Cluster) sendStateToNodes(outgoingEventCh chan<- *Event) {
-	services := c.serviceManager.GetRunningServices()
-
-	outgoingEventCh <- NewNodeStateEvent(c.nodes[c.thisNode], services)
 }
 
 func (c *Cluster) sendRequestStates(outgoingEventCh chan<- *Event) {
@@ -631,7 +626,7 @@ func (c *Cluster) quorumCheck() bool {
 func (c *Cluster) setUnreachableNodesToUnknown() {
 	for _, node := range c.nodes {
 		if !node.isReachable() {
-			node.Role = RoleUnknown
+			node.Role = RoleUnreachable
 		}
 	}
 }

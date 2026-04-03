@@ -27,7 +27,7 @@ func boolToColor(v bool) tcell.Color {
 
 func staleAwareRole(role cluster.Role, stale bool) cluster.Role {
 	if stale {
-		return cluster.RoleUnknown
+		return cluster.RoleUnreachable
 	}
 	return role
 }

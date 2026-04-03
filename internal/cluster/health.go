@@ -18,7 +18,7 @@ func startHealthCheck(
 	checks := util.NewRollingSlice[bool](checkPoolSize)
 	stateCheckCh := make(chan bool, 10)
 	ticker := time.NewTicker(checkInterval)
-	curentState := StateUnknown
+	curentState := StateUnreachable
 
 	go func() {
 		for {
@@ -28,7 +28,7 @@ func startHealthCheck(
 			case check := <-stateCheckCh:
 				checks.Add(check)
 
-				if curentState == StateUnknown {
+				if curentState == StateUnreachable {
 					if checks.Count(true) >= threshold {
 						curentState = StateHealthy
 						stateCh <- true
@@ -53,7 +53,7 @@ func startHealthCheck(
 
 func startStateHearthbeat(
 	ctx context.Context,
-	node *Node,
+	nodeID int,
 	outgoingEventCh chan<- *Event,
 ) {
 	ticker := time.NewTicker(5 * time.Second)
@@ -65,7 +65,7 @@ func startStateHearthbeat(
 				return
 			case <-ticker.C:
 				outgoingEventCh <- NewHeartbeatEvent(HeartbeatEventData{
-					ID:        node.ID,
+					ID:        nodeID,
 					Timestamp: time.Now().Unix(),
 				})
 			}

@@ -10,16 +10,15 @@ import (
 type State int
 
 const (
-	StateUnknown State = iota
-	StateTransitioning
+	StateUnreachable State = iota
 	StateHealthy
 	StateUnhealthy
 )
 
 func (s State) String() string {
 	switch s {
-	case StateUnknown:
-		return "Unknown"
+	case StateUnreachable:
+		return "Unreachable"
 	case StateHealthy:
 		return "Healthy"
 	case StateUnhealthy:
@@ -40,7 +39,7 @@ const (
 type Role int
 
 const (
-	RoleUnknown Role = iota
+	RoleUnreachable Role = iota
 	RoleSecondary
 	RolePrimary
 	RoleWitness
@@ -54,8 +53,8 @@ const (
 
 func (r Role) String() string {
 	switch r {
-	case RoleUnknown:
-		return "Unknown"
+	case RoleUnreachable:
+		return "Unreachable"
 	case RoleSecondary:
 		return "Secondary"
 	case RolePrimary:

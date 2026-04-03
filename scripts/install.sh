@@ -61,14 +61,6 @@ build_go() {
 	 fi
 
 	 GOOS=linux GOARCH=amd64 go build \
-	   -o "${REPO_DIR}/bin/keeperadm" \
-	   "${REPO_DIR}/cmd/keeperadm"
-	 if [ $? -ne 0 ]; then
-	   echo "Failed to build keeperadm binary"
-	   exit 1
-	 fi
-
-	 GOOS=linux GOARCH=amd64 go build \
 	   -o "${REPO_DIR}/bin/keepertui" \
 	   "${REPO_DIR}/cmd/keepertui"
 	 if [ $? -ne 0 ]; then
