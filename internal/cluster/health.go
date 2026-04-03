@@ -18,7 +18,7 @@ func startHealthCheck(
 	checks := util.NewRollingSlice[bool](checkPoolSize)
 	stateCheckCh := make(chan bool, 10)
 	ticker := time.NewTicker(checkInterval)
-	curentState := StateUnreachable
+	isHealthy := false
 
 	go func() {
 		for {
@@ -28,19 +28,11 @@ func startHealthCheck(
 			case check := <-stateCheckCh:
 				checks.Add(check)
 
-				if curentState == StateUnreachable {
-					if checks.Count(true) >= threshold {
-						curentState = StateHealthy
-						stateCh <- true
-					} else if checks.Count(false) >= threshold {
-						curentState = StateUnhealthy
-						stateCh <- false
-					}
-				} else if curentState == StateHealthy && checks.Count(false) >= threshold {
-					curentState = StateUnhealthy
+				if isHealthy && checks.Count(false) >= threshold {
+					isHealthy = false
 					stateCh <- false
-				} else if curentState == StateUnhealthy && checks.Count(true) >= threshold {
-					curentState = StateHealthy
+				} else if !isHealthy && checks.Count(true) >= threshold {
+					isHealthy = true
 					stateCh <- true
 				}
 

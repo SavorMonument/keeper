@@ -26,17 +26,17 @@ func (p *NodeProxy) IP() string {
 	return p.node.IP
 }
 
-func (p *NodeProxy) SetRole(
+func (p *NodeProxy) SetState(
 	outgoingEventCh chan<- *Event,
 	serviceManager ServiceHandler,
-	role Role,
+	state State,
 ) {
-	p.node.Role = role
+	p.node.State = state
 	p.broadcastNodeState(outgoingEventCh, serviceManager)
 }
 
-func (p *NodeProxy) Role() Role {
-	return p.node.Role
+func (p *NodeProxy) State() State {
+	return p.node.State
 }
 
 func (p *NodeProxy) CPUSnapshot() float64 {

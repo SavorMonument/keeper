@@ -100,7 +100,7 @@ func newTestCluster(nodeCount int, thisNodeIdx int) *Cluster {
 			Hostname:            fmt.Sprintf("node-%d", i),
 			IP:                  fmt.Sprintf("10.0.0.%d", i+1),
 			VipInterface:        "eth0",
-			Role:                RoleSecondary,
+			State:                StateSecondary,
 			HearthbeatThreshold: 15 * time.Second,
 		}
 	}
@@ -108,7 +108,7 @@ func newTestCluster(nodeCount int, thisNodeIdx int) *Cluster {
 	return &Cluster{
 		nodes:             nodes,
 		localNodeProxy:         NewNodeProxy(nodes[thisNodeIdx]),
-		state:             StateUnreachable,
+		state:             StateUnknown,
 		stateMachine:      newClusterStateMachine(),
 		gatewayAsWitness:  true,
 		heartbeatInterval: 5 * time.Second,
@@ -269,7 +269,7 @@ func TestShouldPromote(t *testing.T) {
 			setupFunc: func(c *Cluster) {
 				c.state = StateHealthy
 				setNodeHealthy(c.nodes[0])
-				c.nodes[0].Role = RoleSecondary
+				c.nodes[0].State = StateSecondary
 				setNodeUnhealthy(c.nodes[1])
 				setNodeUnhealthy(c.nodes[2])
 			},
@@ -282,9 +282,9 @@ func TestShouldPromote(t *testing.T) {
 			setupFunc: func(c *Cluster) {
 				c.state = StateHealthy
 				setNodeHealthy(c.nodes[0])
-				c.nodes[0].Role = RoleSecondary
+				c.nodes[0].State = StateSecondary
 				setNodeHealthy(c.nodes[1])
-				c.nodes[1].Role = RolePrimary
+				c.nodes[1].State = StatePrimary
 			},
 			want: false,
 		},
@@ -295,7 +295,7 @@ func TestShouldPromote(t *testing.T) {
 			setupFunc: func(c *Cluster) {
 				c.state = StateHealthy
 				setNodeUnhealthy(c.nodes[0])
-				c.nodes[0].Role = RoleSecondary
+				c.nodes[0].State = StateSecondary
 			},
 			want: false,
 		},
@@ -306,7 +306,7 @@ func TestShouldPromote(t *testing.T) {
 			setupFunc: func(c *Cluster) {
 				c.state = StateUnhealthy
 				setNodeHealthy(c.nodes[0])
-				c.nodes[0].Role = RoleSecondary
+				c.nodes[0].State = StateSecondary
 			},
 			want: false,
 		},
@@ -335,7 +335,7 @@ func TestShouldDemote(t *testing.T) {
 			name: "primary + cluster unhealthy -> demote",
 			setupFunc: func(c *Cluster) {
 				c.state = StateUnhealthy
-				c.nodes[0].Role = RolePrimary
+				c.nodes[0].State = StatePrimary
 				setNodeHealthy(c.nodes[0])
 			},
 			want: true,
@@ -344,7 +344,7 @@ func TestShouldDemote(t *testing.T) {
 			name: "secondary -> no demote",
 			setupFunc: func(c *Cluster) {
 				c.state = StateHealthy
-				c.nodes[0].Role = RoleSecondary
+				c.nodes[0].State = StateSecondary
 				setNodeHealthy(c.nodes[0])
 			},
 			want: false,
@@ -368,7 +368,7 @@ func TestCheckIfThisNodeNeedsAStateChange_DemotionStopsService(t *testing.T) {
 	sh := &fakeServiceHandler{}
 	c.serviceManager = sh
 
-	c.nodes[0].Role = RolePrimary
+	c.nodes[0].State = StatePrimary
 	c.nodes[0].GatewayHealthy = false
 	c.nodes[0].DRBDHealthy = true
 	c.nodes[0].LastHeartbeat = time.Now().Unix()
@@ -378,8 +378,8 @@ func TestCheckIfThisNodeNeedsAStateChange_DemotionStopsService(t *testing.T) {
 	outCh := make(chan *Event, 10)
 	c.checkAndDoStateChange(context.Background(), outCh)
 
-	if c.nodes[0].Role != RoleSecondary {
-		t.Errorf("role = %v, want RoleSecondary", c.nodes[0].Role)
+	if c.nodes[0].State != StateSecondary {
+		t.Errorf("role = %v, want RoleSecondary", c.nodes[0].State)
 	}
 	if sh.stopCalls != 1 {
 		t.Errorf("Stop calls = %d, want 1", sh.stopCalls)
@@ -394,7 +394,7 @@ func TestCheckIfThisNodeNeedsAStateChange_PromotionStartsService(t *testing.T) {
 	sh := &fakeServiceHandler{}
 	c.serviceManager = sh
 
-	c.nodes[0].Role = RoleSecondary
+	c.nodes[0].State = StateSecondary
 	setNodeHealthy(c.nodes[0])
 	setNodeUnhealthy(c.nodes[1])
 	setNodeUnhealthy(c.nodes[2])
@@ -402,8 +402,8 @@ func TestCheckIfThisNodeNeedsAStateChange_PromotionStartsService(t *testing.T) {
 	outCh := make(chan *Event, 10)
 	c.checkAndDoStateChange(context.Background(), outCh)
 
-	if c.nodes[0].Role != RolePrimary {
-		t.Errorf("role = %v, want RolePrimary", c.nodes[0].Role)
+	if c.nodes[0].State != StatePrimary {
+		t.Errorf("role = %v, want RolePrimary", c.nodes[0].State)
 	}
 	if sh.startCalls != 1 {
 		t.Errorf("Start calls = %d, want 1", sh.startCalls)
@@ -418,17 +418,17 @@ func TestCheckIfThisNodeNeedsAStateChange_NoChange(t *testing.T) {
 	sh := &fakeServiceHandler{}
 	c.serviceManager = sh
 
-	c.nodes[0].Role = RoleSecondary
+	c.nodes[0].State = StateSecondary
 	setNodeHealthy(c.nodes[0])
 	setNodeHealthy(c.nodes[1])
-	c.nodes[1].Role = RolePrimary
+	c.nodes[1].State = StatePrimary
 	setNodeUnhealthy(c.nodes[2])
 
 	outCh := make(chan *Event, 10)
 	c.checkAndDoStateChange(context.Background(), outCh)
 
-	if c.nodes[0].Role != RoleSecondary {
-		t.Errorf("role = %v, want RoleSecondary", c.nodes[0].Role)
+	if c.nodes[0].State != StateSecondary {
+		t.Errorf("role = %v, want RoleSecondary", c.nodes[0].State)
 	}
 	if sh.startCalls != 0 || sh.stopCalls != 0 {
 		t.Errorf("expected no service calls, got start=%d stop=%d", sh.startCalls, sh.stopCalls)
@@ -442,7 +442,7 @@ func TestSendState(t *testing.T) {
 	c := newTestCluster(3, 1)
 	c.nodes[1].GatewayHealthy = true
 	c.nodes[1].DRBDHealthy = true
-	c.nodes[1].Role = RolePrimary
+	c.nodes[1].State = StatePrimary
 
 	outCh := make(chan *Event, 10)
 	c.broadcastLocalNodeState(outCh)
@@ -469,7 +469,7 @@ func TestSendState(t *testing.T) {
 	if !d.DRBDHealthy {
 		t.Errorf("DRBDHealthy = false, want true")
 	}
-	if d.Role != RolePrimary {
+	if d.Role != StatePrimary {
 		t.Errorf("Role = %v, want RolePrimary", d.Role)
 	}
 }
@@ -484,7 +484,7 @@ func TestStart_ProcessesNodeStateEvent(t *testing.T) {
 			"gateway_healthy":  true,
 			"drbd_healthy":     true,
 			"forced_unhealthy": false,
-			"role":             json.Number(fmt.Sprintf("%d", RolePrimary)),
+			"role":             json.Number(fmt.Sprintf("%d", StatePrimary)),
 		},
 	}}}
 
@@ -499,8 +499,8 @@ func TestStart_ProcessesNodeStateEvent(t *testing.T) {
 	if !c.nodes[1].DRBDHealthy {
 		t.Error("node 1 drbdHealthy should be true after NodeState event")
 	}
-	if c.nodes[1].Role != RolePrimary {
-		t.Errorf("node 1 role = %v, want RolePrimary", c.nodes[1].Role)
+	if c.nodes[1].State != StatePrimary {
+		t.Errorf("node 1 role = %v, want RolePrimary", c.nodes[1].State)
 	}
 }
 

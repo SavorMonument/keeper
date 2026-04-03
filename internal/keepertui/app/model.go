@@ -17,7 +17,7 @@ type nodeView struct {
 	ID              int
 	Hostname        string
 	IP              string
-	Role            cluster.Role
+	Role            cluster.State
 	GatewayHealthy  bool
 	DRBDHealthy     bool
 	ForcedUnhealthy bool
@@ -51,7 +51,7 @@ func newDashboardModelFromConfig(cfg *config.Config) *dashboardModel {
 			ID:       i,
 			Hostname: n.Name,
 			IP:       n.IP,
-			Role:     cluster.RoleUnreachable,
+			Role:     cluster.StateUnknown,
 		}
 	}
 

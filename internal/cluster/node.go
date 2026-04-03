@@ -7,42 +7,35 @@ import (
 	"keeper/internal/hardware"
 )
 
+// type State int
+//
+// const (
+//
+//	StateUnreachable State = iota
+//	StateHealthy
+//	StateUnhealthy
+//
+// )
+//
+//	func (s State) String() string {
+//		switch s {
+//		case StateUnreachable:
+//			return "Unreachable"
+//		case StateHealthy:
+//			return "Healthy"
+//		case StateUnhealthy:
+//			return "Unhealthy"
+//		default:
+//			return "InvalidState"
+//		}
+//	}
 type State int
 
 const (
-	StateUnreachable State = iota
-	StateHealthy
-	StateUnhealthy
-)
-
-func (s State) String() string {
-	switch s {
-	case StateUnreachable:
-		return "Unreachable"
-	case StateHealthy:
-		return "Healthy"
-	case StateUnhealthy:
-		return "Unhealthy"
-	default:
-		return "InvalidState"
-	}
-}
-
-type NodeState int
-
-const (
-	NodeStateUnknown NodeState = iota
-	NodeStateHealthy
-	NodeStateUnhealthy
-)
-
-type Role int
-
-const (
-	RoleUnreachable Role = iota
-	RoleSecondary
-	RolePrimary
-	RoleWitness
+	StateUnknown State = iota
+	StateSecondary
+	StatePrimary
+	StateWitness
 )
 
 // Transition states
@@ -51,18 +44,18 @@ const (
 // - Unknown -> Secondary: when a node starts up, it can be assigned the secondary role until it is promoted to primary or quorum.
 // - Unknown -> Primary
 
-func (r Role) String() string {
+func (r State) String() string {
 	switch r {
-	case RoleUnreachable:
-		return "Unreachable"
-	case RoleSecondary:
+	case StateUnknown:
+		return "Unknown"
+	case StateSecondary:
 		return "Secondary"
-	case RolePrimary:
+	case StatePrimary:
 		return "Primary"
-	case RoleWitness:
+	case StateWitness:
 		return "Witness"
 	default:
-		return "InvalidRole"
+		return "InvalidState"
 	}
 }
 
@@ -73,7 +66,7 @@ type Node struct {
 	VipInterface        string
 	HearthbeatThreshold time.Duration
 
-	Role           Role
+	State           State
 	GatewayHealthy bool
 	DRBDHealthy    bool
 	ForceUnhealthy bool

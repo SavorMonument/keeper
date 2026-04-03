@@ -83,7 +83,7 @@ type Cluster struct {
 	serviceManager ServiceHandler
 	drbdManager    DrbdStatusGetter
 	localNodeProxy *NodeProxy
-	state          State
+	hasQuorum      bool
 	stateMachine   *clusterStateMachine
 	notifService   Notifier
 	checkState     chan struct{}
@@ -113,7 +113,7 @@ func NewClusterFromConfig(config *config.Config) (*Cluster, error) {
 			Hostname:            nodeConfig.Name,
 			IP:                  nodeConfig.IP,
 			VipInterface:        nodeConfig.VIPInterface,
-			Role:                RoleSecondary,
+			State:               StateSecondary,
 			HearthbeatThreshold: time.Duration(config.Cluster.HearthbeatIntervalSec) * time.Second * 3,
 		}
 	}
@@ -182,7 +182,6 @@ func NewClusterFromConfig(config *config.Config) (*Cluster, error) {
 		serviceManager:    serviceManager,
 		drbdManager:       &drbdManager,
 		storagePath:       config.Cluster.StoragePath,
-		state:             StateUnreachable,
 		stateMachine:      newClusterStateMachine(),
 		localNodeProxy:    NewNodeProxy(nodes[thisNodeID]),
 		checkState:        make(chan struct{}, 1),
@@ -220,7 +219,7 @@ func (c *Cluster) DumpClusterToDisk(path string) {
 			"hostname":           node.Hostname,
 			"ip":                 node.IP,
 			"vip_interface":      node.VipInterface,
-			"role":               node.Role.String(),
+			"role":               node.State.String(),
 			"gateway_healthy":    node.GatewayHealthy,
 			"drbd_healthy":       node.DRBDHealthy,
 			"last_heartbeat":     node.LastHeartbeat,
@@ -233,11 +232,11 @@ func (c *Cluster) DumpClusterToDisk(path string) {
 	}
 
 	data := struct {
-		Nodes []map[string]any `json:"nodes"`
-		State string           `json:"state"`
+		Nodes     []map[string]any `json:"nodes"`
+		IsHealthy bool             `json:"is_healthy"`
 	}{
-		Nodes: nodes,
-		State: c.state.String(),
+		Nodes:     nodes,
+		IsHealthy: c.hasQuorum,
 	}
 
 	encoder := json.NewEncoder(f)
@@ -447,7 +446,7 @@ func (c *Cluster) processClusterEvents(ctx context.Context, event *Event, outgoi
 		}
 		c.nodes[d.ID].GatewayHealthy = d.GatewayHealthy
 		c.nodes[d.ID].DRBDHealthy = d.DRBDHealthy
-		c.nodes[d.ID].Role = d.Role
+		c.nodes[d.ID].State = d.Role
 		c.nodes[d.ID].ForceUnhealthy = d.ForcedUnhealthy
 		c.nodes[d.ID].LastHeartbeat = time.Now().Unix()
 
@@ -502,10 +501,10 @@ func (c *Cluster) stopServices(
 		return
 	}
 
-	c.localNodeProxy.SetRole(
+	c.localNodeProxy.SetState(
 		outgoingEventCh,
 		c.serviceManager,
-		RoleSecondary)
+		StateSecondary)
 }
 
 func (c *Cluster) startServices(
@@ -513,19 +512,19 @@ func (c *Cluster) startServices(
 	outgoingEventCh chan<- *Event,
 ) {
 	slog.Info("This node is now healthy and was secondary, promoting", "node_id", c.localNodeProxy.ID())
-	c.localNodeProxy.SetRole(
+	c.localNodeProxy.SetState(
 		outgoingEventCh,
 		c.serviceManager,
-		RolePrimary)
+		StatePrimary)
 
 	slog.Log(ctx, TraceLevel, "Sent state update after promotion")
 
 	if err := c.serviceManager.Start(ctx); err != nil {
 		slog.Error("Failed to start services", "error", err)
-		c.localNodeProxy.SetRole(
+		c.localNodeProxy.SetState(
 			outgoingEventCh,
 			c.serviceManager,
-			RoleSecondary)
+			StateSecondary)
 		slog.Log(ctx, TraceLevel, "Sent state update after failed promotion")
 	}
 }
@@ -536,11 +535,7 @@ func (c *Cluster) checkAndDoStateChange(
 ) {
 	c.setUnreachableNodesToUnknown()
 
-	if !c.quorumCheck() {
-		c.state = StateUnhealthy
-	} else {
-		c.state = StateHealthy
-	}
+	c.hasQuorum = c.quorumCheck()
 
 	transition := c.stateMachine.Transition(c.currentStateSnapshot())
 
@@ -567,10 +562,10 @@ func (c *Cluster) broadcastLocalNodeState(outgoingEventCh chan<- *Event) {
 
 func (c *Cluster) currentStateSnapshot() clusterStateSnapshot {
 	return clusterStateSnapshot{
-		ClusterState:   c.state,
-		LocalNodeProxy: c.localNodeProxy,
-		ForceUnhealthy: c.nodes[c.localNodeProxy.ID()].ForceUnhealthy,
-		Nodes:          c.nodes,
+		ClusterHasQuorum: c.hasQuorum,
+		LocalNodeProxy:   c.localNodeProxy,
+		ForceUnhealthy:   c.nodes[c.localNodeProxy.ID()].ForceUnhealthy,
+		Nodes:            c.nodes,
 	}
 }
 
@@ -599,7 +594,7 @@ func (c *Cluster) quorumCheck() bool {
 func (c *Cluster) setUnreachableNodesToUnknown() {
 	for _, node := range c.nodes {
 		if !node.isReachable() {
-			node.Role = RoleUnreachable
+			node.State = StateUnknown
 		}
 	}
 }

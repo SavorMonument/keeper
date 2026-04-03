@@ -63,7 +63,7 @@ type NodeStateEventData struct {
 	GatewayHealthy  bool                    `json:"gateway_healthy"`
 	DRBDHealthy     bool                    `json:"drbd_healthy"`
 	ForcedUnhealthy bool                    `json:"forced_unhealthy"`
-	Role            Role                    `json:"role"`
+	Role            State                    `json:"role"`
 	CPUSnapshot     float64                 `json:"cpu_snapshot"`
 	MemorySnapshot  hardware.MemorySnapshot `json:"memory_snapshot"`
 	DiskSnapshots   []hardware.DiskSnapshot `json:"disk_snapshots"`
@@ -106,7 +106,7 @@ func NewNodeStateEvent(node *Node, runningServices []string) *Event {
 			"gateway_healthy":  node.GatewayHealthy,
 			"drbd_healthy":     node.DRBDHealthy,
 			"forced_unhealthy": node.ForceUnhealthy,
-			"role":             int(node.Role),
+			"role":             int(node.State),
 			"cpu_snapshot":     node.CPUSnapshot,
 			"memory_snapshot":  node.MemorySnapshot,
 			"disk_snapshots":   node.DiskSnapshots,
@@ -170,7 +170,7 @@ func (e *Event) ParseNodeStateEventData() (NodeStateEventData, error) {
 	if err != nil {
 		return NodeStateEventData{}, fmt.Errorf("%w: field \"role\": %v", ErrInvalidEventData, err)
 	}
-	role := Role(roleInt)
+	role := State(roleInt)
 	if !isValidRole(role) {
 		return NodeStateEventData{}, fmt.Errorf("%w: invalid role %d", ErrInvalidEventData, roleInt)
 	}
@@ -333,8 +333,8 @@ func (e *Event) ParseExternalCommandEventData() (ExternalCommandEventData, error
 	}, nil
 }
 
-func isValidRole(r Role) bool {
-	return r >= RoleUnreachable && r <= RoleWitness
+func isValidRole(r State) bool {
+	return r >= StateUnknown && r <= StateWitness
 }
 
 func isValidExternalCommand(c ExternalCommand) bool {

@@ -31,7 +31,7 @@ func TestNewNodeStateEvent_RoundTrip(t *testing.T) {
 		GatewayHealthy: true,
 		DRBDHealthy:    true,
 		ForceUnhealthy: false,
-		Role:           RolePrimary,
+		State:           StatePrimary,
 	}
 	runningServices := []string{"svc-a", "svc-b"}
 
@@ -56,8 +56,8 @@ func TestNewNodeStateEvent_RoundTrip(t *testing.T) {
 	if got.ForcedUnhealthy != node.ForceUnhealthy {
 		t.Errorf("ForcedUnhealthy = %v, want %v", got.ForcedUnhealthy, node.ForceUnhealthy)
 	}
-	if got.Role != node.Role {
-		t.Errorf("Role = %v, want %v", got.Role, node.Role)
+	if got.Role != node.State {
+		t.Errorf("Role = %v, want %v", got.Role, node.State)
 	}
 }
 

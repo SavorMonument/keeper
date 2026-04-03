@@ -53,10 +53,10 @@ func (s machineState) String() string {
 }
 
 type clusterStateSnapshot struct {
-	ClusterState   State
-	ForceUnhealthy bool
-	LocalNodeProxy *NodeProxy
-	Nodes          []*Node
+	ClusterHasQuorum bool
+	ForceUnhealthy   bool
+	LocalNodeProxy   *NodeProxy
+	Nodes            []*Node
 }
 
 type clusterStateTransition struct {
@@ -105,10 +105,10 @@ func (m *clusterStateMachine) Transition(snapshot clusterStateSnapshot) clusterS
 	case snapshot.LocalNodeProxy.IsForcedUnhealthy():
 		transition.To = machineStateForcedUnhealthy
 		transition.Reason = "node is forced unhealthy"
-	case snapshot.ClusterState != StateHealthy || !snapshot.LocalNodeProxy.IsHealthy():
+	case !snapshot.ClusterHasQuorum || !snapshot.LocalNodeProxy.IsHealthy():
 		transition.To = machineStateUnhealthy
 		transition.Reason = "cluster or local node unhealthy"
-	case snapshot.LocalNodeProxy.Role() == RolePrimary:
+	case snapshot.LocalNodeProxy.State() == StatePrimary:
 		transition.To = machineStatePrimary
 		transition.Reason = "node is primary"
 	default:
@@ -121,11 +121,11 @@ func (m *clusterStateMachine) Transition(snapshot clusterStateSnapshot) clusterS
 }
 
 func (m *clusterStateMachine) shouldDemote(snapshot clusterStateSnapshot) bool {
-	if snapshot.LocalNodeProxy.Role() != RolePrimary {
+	if snapshot.LocalNodeProxy.State() != StatePrimary {
 		return false
 	}
 
-	if snapshot.ClusterState != StateHealthy || !snapshot.LocalNodeProxy.IsHealthy() {
+	if !snapshot.ClusterHasQuorum || !snapshot.LocalNodeProxy.IsHealthy() {
 		return true
 	}
 
@@ -134,7 +134,7 @@ func (m *clusterStateMachine) shouldDemote(snapshot clusterStateSnapshot) bool {
 			break
 		}
 
-		if node.Role == RoleSecondary && node.isHealthy() {
+		if node.State == StateSecondary && node.isHealthy() {
 			return true
 		}
 	}
@@ -143,16 +143,16 @@ func (m *clusterStateMachine) shouldDemote(snapshot clusterStateSnapshot) bool {
 }
 
 func (m *clusterStateMachine) shouldPromote(snapshot clusterStateSnapshot) bool {
-	if !snapshot.LocalNodeProxy.IsHealthy() || snapshot.ClusterState != StateHealthy {
+	if !snapshot.LocalNodeProxy.IsHealthy() || !snapshot.ClusterHasQuorum {
 		return false
 	}
 
-	if snapshot.LocalNodeProxy.Role() != RoleSecondary {
+	if snapshot.LocalNodeProxy.State() != StateSecondary {
 		return false
 	}
 
 	for _, node := range snapshot.Nodes {
-		if node.Role == RolePrimary {
+		if node.State == StatePrimary {
 			return false
 		}
 	}
