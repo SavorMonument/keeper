@@ -35,6 +35,8 @@ const (
 	StateUnknown State = iota
 	StateSecondary
 	StatePrimary
+	StateDegraded
+	StateDown
 	StateWitness
 )
 
@@ -52,6 +54,10 @@ func (r State) String() string {
 		return "Secondary"
 	case StatePrimary:
 		return "Primary"
+	case StateDegraded:
+		return "Degraded"
+	case StateDown:
+		return "Down"
 	case StateWitness:
 		return "Witness"
 	default:
@@ -66,7 +72,7 @@ type Node struct {
 	VipInterface        string
 	HearthbeatThreshold time.Duration
 
-	State           State
+	State          State
 	GatewayHealthy bool
 	DRBDHealthy    bool
 	ForceUnhealthy bool

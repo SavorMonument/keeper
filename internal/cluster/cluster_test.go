@@ -100,15 +100,15 @@ func newTestCluster(nodeCount int, thisNodeIdx int) *Cluster {
 			Hostname:            fmt.Sprintf("node-%d", i),
 			IP:                  fmt.Sprintf("10.0.0.%d", i+1),
 			VipInterface:        "eth0",
-			State:                StateSecondary,
+			State:               StateSecondary,
 			HearthbeatThreshold: 15 * time.Second,
 		}
 	}
 
 	return &Cluster{
 		nodes:             nodes,
-		localNodeProxy:         NewNodeProxy(nodes[thisNodeIdx]),
-		state:             StateUnknown,
+		localNodeProxy:    NewNodeProxy(nodes[thisNodeIdx]),
+		hasQuorum:         false,
 		stateMachine:      newClusterStateMachine(),
 		gatewayAsWitness:  true,
 		heartbeatInterval: 5 * time.Second,
@@ -267,7 +267,7 @@ func TestShouldPromote(t *testing.T) {
 			nodeCount: 3,
 			thisNode:  0,
 			setupFunc: func(c *Cluster) {
-				c.state = StateHealthy
+				c.hasQuorum = true
 				setNodeHealthy(c.nodes[0])
 				c.nodes[0].State = StateSecondary
 				setNodeUnhealthy(c.nodes[1])
@@ -280,7 +280,7 @@ func TestShouldPromote(t *testing.T) {
 			nodeCount: 3,
 			thisNode:  0,
 			setupFunc: func(c *Cluster) {
-				c.state = StateHealthy
+				c.hasQuorum = true
 				setNodeHealthy(c.nodes[0])
 				c.nodes[0].State = StateSecondary
 				setNodeHealthy(c.nodes[1])
@@ -293,7 +293,7 @@ func TestShouldPromote(t *testing.T) {
 			nodeCount: 3,
 			thisNode:  0,
 			setupFunc: func(c *Cluster) {
-				c.state = StateHealthy
+				c.hasQuorum = true
 				setNodeUnhealthy(c.nodes[0])
 				c.nodes[0].State = StateSecondary
 			},
@@ -304,7 +304,7 @@ func TestShouldPromote(t *testing.T) {
 			nodeCount: 3,
 			thisNode:  0,
 			setupFunc: func(c *Cluster) {
-				c.state = StateUnhealthy
+				c.hasQuorum = false
 				setNodeHealthy(c.nodes[0])
 				c.nodes[0].State = StateSecondary
 			},
@@ -334,7 +334,7 @@ func TestShouldDemote(t *testing.T) {
 		{
 			name: "primary + cluster unhealthy -> demote",
 			setupFunc: func(c *Cluster) {
-				c.state = StateUnhealthy
+				c.hasQuorum = false
 				c.nodes[0].State = StatePrimary
 				setNodeHealthy(c.nodes[0])
 			},
@@ -343,7 +343,7 @@ func TestShouldDemote(t *testing.T) {
 		{
 			name: "secondary -> no demote",
 			setupFunc: func(c *Cluster) {
-				c.state = StateHealthy
+				c.hasQuorum = true
 				c.nodes[0].State = StateSecondary
 				setNodeHealthy(c.nodes[0])
 			},
