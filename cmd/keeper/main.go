@@ -23,19 +23,23 @@ func doneOnSigint(cancel context.CancelFunc) {
 }
 
 func main() {
-	// Configure logging
-	handler := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
-		// Level: slog.LevelDebug,
-		Level: slog.Level(-10),
-	})
-	logger := slog.New(handler)
-	slog.SetDefault(logger)
-
 	config, err := config.FromFile("./config.yml")
 	if err != nil {
 		slog.Error("Failed to load configuration", "error", err)
 		return
 	}
+
+	level := slog.LevelInfo
+	if config.Debug {
+		level = slog.Level(-10)
+	}
+
+	// Configure logging
+	handler := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+		Level: level,
+	})
+	logger := slog.New(handler)
+	slog.SetDefault(logger)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	go doneOnSigint(cancel)

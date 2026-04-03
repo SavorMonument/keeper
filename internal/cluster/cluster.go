@@ -82,8 +82,9 @@ type Cluster struct {
 	nodes          []*Node
 	serviceManager ServiceHandler
 	drbdManager    DrbdStatusGetter
-	thisNode       *NodeProxy
+	localNodeProxy *NodeProxy
 	state          State
+	stateMachine   *clusterStateMachine
 	notifService   Notifier
 	checkState     chan struct{}
 
@@ -176,16 +177,16 @@ func NewClusterFromConfig(config *config.Config) (*Cluster, error) {
 	}
 
 	return &Cluster{
-		debug:          config.Debug,
-		nodes:          nodes,
-		serviceManager: serviceManager,
-		drbdManager:    &drbdManager,
-		storagePath:    config.Cluster.StoragePath,
-		state:          StateUnreachable,
-		thisNode:       NewNodeProxy(nodes[thisNodeID]),
-		checkState:     make(chan struct{}, 1),
-		notifService:   notifService,
-		// serviceManager: smanager.NewServiceManager(),
+		debug:             config.Debug,
+		nodes:             nodes,
+		serviceManager:    serviceManager,
+		drbdManager:       &drbdManager,
+		storagePath:       config.Cluster.StoragePath,
+		state:             StateUnreachable,
+		stateMachine:      newClusterStateMachine(),
+		localNodeProxy:    NewNodeProxy(nodes[thisNodeID]),
+		checkState:        make(chan struct{}, 1),
+		notifService:      notifService,
 		gatewayAsWitness:  config.Cluster.GatewayAsWitness,
 		heartbeatInterval: time.Duration(config.Cluster.HearthbeatIntervalSec) * time.Second,
 		gatewayURI:        config.GatewayURI,
@@ -265,7 +266,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 				slog.Error("Failed to get CPU usage", "error", err)
 				return false
 			}
-			c.thisNode.SetCPUSnapshot(cpuProc)
+			c.localNodeProxy.SetCPUSnapshot(cpuProc)
 			return cpuProc < CPUUsageThreshold
 		},
 		3, 6*time.Second)
@@ -280,7 +281,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 				slog.Error("Failed to get RAM usage", "error", err)
 				return false
 			}
-			c.thisNode.SetMemorySnapshot(ramProc)
+			c.localNodeProxy.SetMemorySnapshot(ramProc)
 			return ramProc.UsedPercent < RAMUsageThreshold
 		},
 		3, 5*time.Second)
@@ -295,7 +296,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 				slog.Error("Failed to get root disk usage", "error", err)
 				return false
 			}
-			c.thisNode.SetDiskSnapshots([]hardware.DiskSnapshot{diskProc})
+			c.localNodeProxy.SetDiskSnapshots([]hardware.DiskSnapshot{diskProc})
 			return diskProc.FreeGB > DiskMinRequiredSpaceGB
 		},
 		3, 10*time.Second)
@@ -325,19 +326,19 @@ func (c *Cluster) Start(ctx context.Context) error {
 
 	// Start cluster event publisher
 	if c.eventPublisher == nil {
-		zmqPublisher, err := NewZMQPublisher(c.thisNode.IP(), c.zmqStarPort+c.thisNode.ID())
+		zmqPublisher, err := NewZMQPublisher(c.localNodeProxy.IP(), c.zmqStarPort+c.localNodeProxy.ID())
 		if err != nil {
 			return fmt.Errorf("failed to create ZMQ socket: %w", err)
 		}
 		c.eventPublisher = zmqPublisher
 	}
-	outgoingEventCh := c.eventPublisher.Start(ctx, c.heartbeatInterval, c.thisNode.ID())
+	outgoingEventCh := c.eventPublisher.Start(ctx, c.heartbeatInterval, c.localNodeProxy.ID())
 
-	startStateHearthbeat(ctx, c.thisNode.ID(), outgoingEventCh)
+	startStateHearthbeat(ctx, c.localNodeProxy.ID(), outgoingEventCh)
 
 	// Start cluster event subscriber and heartbeat
 	if c.eventSubscriber == nil {
-		es, err := NewZMQSubscriber(c.nodes, c.thisNode.ID(), c.zmqStarPort)
+		es, err := NewZMQSubscriber(c.nodes, c.localNodeProxy.ID(), c.zmqStarPort)
 		if err != nil {
 			return fmt.Errorf("failed to create ZMQ socket: %w", err)
 		}
@@ -362,15 +363,15 @@ func (c *Cluster) Start(ctx context.Context) error {
 		case cpuHealth := <-cpuStatusChan:
 			slog.Warn("Received CPU health change",
 				"isHealthy", cpuHealth,
-				"usage", fmt.Sprintf("%.2f%%", c.thisNode.CPUSnapshot()),
+				"usage", fmt.Sprintf("%.2f%%", c.localNodeProxy.CPUSnapshot()),
 			)
 			msg := fmt.Sprintf("Healthy: %t\nUsage: %.2f%%",
 				cpuHealth,
-				c.thisNode.CPUSnapshot(),
+				c.localNodeProxy.CPUSnapshot(),
 			)
 			c.notifService.SendNotification(notifier.High, "CPU health change", msg)
 		case ramHealth := <-ramStatusChan:
-			memorySnapshot := c.thisNode.MemorySnapshot()
+			memorySnapshot := c.localNodeProxy.MemorySnapshot()
 			slog.Warn("Received RAM health change",
 				"isHealthy", ramHealth,
 				"usage", fmt.Sprintf("%.2f/%.2f", memorySnapshot.UsedGB, memorySnapshot.TotalGB),
@@ -382,7 +383,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 			)
 			c.notifService.SendNotification(notifier.High, "RAM health change", msg)
 		case diskHealth := <-rootDiskStatusChan:
-			diskSnapshot := c.thisNode.DiskSnapshots()[0]
+			diskSnapshot := c.localNodeProxy.DiskSnapshots()[0]
 			slog.Warn("Received root disk health change",
 				"isHealthy", diskHealth,
 				"free_space",
@@ -398,7 +399,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 		case newState := <-gatewayStateChangeCh:
 			slog.Info("Received gateway state change", "isHealthy", newState)
 			c.notifService.SendNotification(notifier.Medium, "Gateway state change", fmt.Sprintf("healthy: %t", newState))
-			c.thisNode.SetGatewayHealth(
+			c.localNodeProxy.SetGatewayHealth(
 				outgoingEventCh,
 				c.serviceManager,
 				newState)
@@ -407,7 +408,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 		case newState := <-drbdStatusCh:
 			slog.Info("Received DRBD status change", "isHealthy", newState)
 			c.notifService.SendNotification(notifier.Medium, "DRBD state change", fmt.Sprintf("healthy: %t", newState))
-			c.thisNode.SetDRBDHealth(
+			c.localNodeProxy.SetDRBDHealth(
 				outgoingEventCh,
 				c.serviceManager,
 				newState)
@@ -416,11 +417,11 @@ func (c *Cluster) Start(ctx context.Context) error {
 		case event := <-clusterEventCh:
 			c.processClusterEvents(ctx, event, outgoingEventCh)
 		case <-nodeCheckTicker.C:
-			c.thisNode.broadcastNodeState(outgoingEventCh, c.serviceManager)
+			c.localNodeProxy.broadcastNodeState(outgoingEventCh, c.serviceManager)
 			c.setCheckState()
 		case <-c.checkState:
 			if len(clusterEventCh) == 0 {
-				c.checkIfThisNodeNeedsAStateChange(ctx, outgoingEventCh)
+				c.checkAndDoStateChange(ctx, outgoingEventCh)
 			}
 		}
 		if c.debug {
@@ -457,7 +458,7 @@ func (c *Cluster) processClusterEvents(ctx context.Context, event *Event, outgoi
 			"role", d.Role.String(),
 		)
 	case RequestStateEvent:
-		c.thisNode.broadcastNodeState(outgoingEventCh, c.serviceManager)
+		c.localNodeProxy.broadcastNodeState(outgoingEventCh, c.serviceManager)
 		slog.Log(ctx, TraceLevel, "Sent state update after receiving state request")
 	case ExtenalCommandEvent:
 		d, err := event.ParseExternalCommandEventData()
@@ -468,14 +469,19 @@ func (c *Cluster) processClusterEvents(ctx context.Context, event *Event, outgoi
 		slog.Info("Received cluster command", "command", d.Command)
 		switch d.Command {
 		case ForceUnhleathyECommand:
-			c.notifService.SendNotification(notifier.Low, "Node forced unhealthy", "This node has been forced unhealthy by an external command")
-			c.thisNode.SetForceUnhealthy(
+			c.notifService.SendNotification(
+				notifier.Low,
+				"Node forced unhealthy",
+				"This node has been forced unhealthy by an external command")
+			c.localNodeProxy.SetForceUnhealthy(
 				outgoingEventCh,
 				c.serviceManager,
 				true)
 		case ForceUnhleathyClearECommand:
-			c.notifService.SendNotification(notifier.Low, "Node force unhealthy cleared", "This node is no longer forced unhealthy by an external command")
-			c.thisNode.SetForceUnhealthy(
+			c.notifService.SendNotification(notifier.Low,
+				"Node force unhealthy cleared",
+				"This node is no longer forced unhealthy by an external command")
+			c.localNodeProxy.SetForceUnhealthy(
 				outgoingEventCh,
 				c.serviceManager,
 				false)
@@ -489,14 +495,14 @@ func (c *Cluster) stopServices(
 	ctx context.Context,
 	outgoingEventCh chan<- *Event,
 ) {
-	slog.Warn("Demoting this node to secondary", "node_id", c.thisNode.ID())
+	slog.Warn("Demoting this node to secondary", "node_id", c.localNodeProxy.ID())
 
 	if err := c.serviceManager.Stop(ctx); err != nil {
 		slog.Error("Failed to stop services", "error", err)
 		return
 	}
 
-	c.thisNode.SetRole(
+	c.localNodeProxy.SetRole(
 		outgoingEventCh,
 		c.serviceManager,
 		RoleSecondary)
@@ -506,8 +512,8 @@ func (c *Cluster) startServices(
 	ctx context.Context,
 	outgoingEventCh chan<- *Event,
 ) {
-	slog.Info("This node is now healthy and was secondary, promoting", "node_id", c.thisNode.ID())
-	c.thisNode.SetRole(
+	slog.Info("This node is now healthy and was secondary, promoting", "node_id", c.localNodeProxy.ID())
+	c.localNodeProxy.SetRole(
 		outgoingEventCh,
 		c.serviceManager,
 		RolePrimary)
@@ -516,7 +522,7 @@ func (c *Cluster) startServices(
 
 	if err := c.serviceManager.Start(ctx); err != nil {
 		slog.Error("Failed to start services", "error", err)
-		c.thisNode.SetRole(
+		c.localNodeProxy.SetRole(
 			outgoingEventCh,
 			c.serviceManager,
 			RoleSecondary)
@@ -524,7 +530,7 @@ func (c *Cluster) startServices(
 	}
 }
 
-func (c *Cluster) checkIfThisNodeNeedsAStateChange(
+func (c *Cluster) checkAndDoStateChange(
 	ctx context.Context,
 	outgoingEventCh chan<- *Event,
 ) {
@@ -536,69 +542,36 @@ func (c *Cluster) checkIfThisNodeNeedsAStateChange(
 		c.state = StateHealthy
 	}
 
-	slog.Log(ctx, TraceLevel,
-		"Checking for state change",
-		"should_demote", c.shouldDemote(),
-		"should_promote", c.shouldPromote())
+	transition := c.stateMachine.Transition(c.currentStateSnapshot())
 
-	if c.shouldDemote() {
+	if transition.Command != machineCommandNone {
+		slog.Info(
+			"Found state transition",
+			"machine_from", transition.From.String(),
+			"machine_to", transition.To.String(),
+			"machine_reason", transition.Reason,
+			"command", transition.Command.String())
+	}
+
+	switch transition.Command {
+	case machineCommandDemote:
 		c.stopServices(ctx, outgoingEventCh)
-	} else if c.shouldPromote() {
+	case machineCommandPromote:
 		c.startServices(ctx, outgoingEventCh)
 	}
 }
 
-func (c *Cluster) shouldDemote() bool {
-	if c.thisNode.Role() != RolePrimary {
-		return false
-	}
-
-	// If cluster is unhealthy or this node is unhealthy
-	if c.state != StateHealthy || !c.thisNode.IsHealthy() {
-		return true
-	}
-
-	// If a secondary node with a higher priority is healthy
-	for idx, node := range c.nodes {
-		if idx == c.thisNode.ID() {
-			break
-		}
-
-		if node.Role == RoleSecondary && node.isHealthy() {
-			return true
-		}
-	}
-
-	return false
+func (c *Cluster) broadcastLocalNodeState(outgoingEventCh chan<- *Event) {
+	c.localNodeProxy.broadcastNodeState(outgoingEventCh, c.serviceManager)
 }
 
-func (c *Cluster) shouldPromote() bool {
-	// If the cluster or this node is not healthy, we do not promote
-	if !c.thisNode.IsHealthy() || c.state != StateHealthy {
-		return false
+func (c *Cluster) currentStateSnapshot() clusterStateSnapshot {
+	return clusterStateSnapshot{
+		ClusterState:   c.state,
+		LocalNodeProxy: c.localNodeProxy,
+		ForceUnhealthy: c.nodes[c.localNodeProxy.ID()].ForceUnhealthy,
+		Nodes:          c.nodes,
 	}
-	// If this node is not secondary, we do not promote
-	if c.thisNode.Role() != RoleSecondary {
-		return false
-	}
-	// If any other node is primary, we do not promote
-	for _, node := range c.nodes {
-		if node.Role == RolePrimary {
-			return false
-		}
-	}
-
-	for idx, node := range c.nodes {
-		// If we find a node that is healthy and has higher priority, we do not promote
-		if node.isHealthy() && idx != c.thisNode.ID() {
-			return false
-		}
-		if idx == c.thisNode.ID() {
-			return true
-		}
-	}
-
-	return false
 }
 
 func (c *Cluster) sendRequestStates(outgoingEventCh chan<- *Event) {

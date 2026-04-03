@@ -107,8 +107,9 @@ func newTestCluster(nodeCount int, thisNodeIdx int) *Cluster {
 
 	return &Cluster{
 		nodes:             nodes,
-		thisNode:          thisNodeIdx,
+		localNodeProxy:         NewNodeProxy(nodes[thisNodeIdx]),
 		state:             StateUnreachable,
+		stateMachine:      newClusterStateMachine(),
 		gatewayAsWitness:  true,
 		heartbeatInterval: 5 * time.Second,
 		vip:               "10.0.0.100/24",
@@ -316,9 +317,9 @@ func TestShouldPromote(t *testing.T) {
 			c := newTestCluster(tt.nodeCount, tt.thisNode)
 			tt.setupFunc(c)
 
-			got := c.shouldPromote()
+			got := c.stateMachine.shouldPromote(c.currentStateSnapshot())
 			if got != tt.want {
-				t.Errorf("shouldPromote() = %v, want %v", got, tt.want)
+				t.Errorf("stateMachine.shouldPromote() = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -354,9 +355,9 @@ func TestShouldDemote(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			c := newTestCluster(3, 0)
 			tt.setupFunc(c)
-			got := c.shouldDemote()
+			got := c.stateMachine.shouldDemote(c.currentStateSnapshot())
 			if got != tt.want {
-				t.Errorf("shouldDemote() = %v, want %v", got, tt.want)
+				t.Errorf("stateMachine.shouldDemote() = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -375,7 +376,7 @@ func TestCheckIfThisNodeNeedsAStateChange_DemotionStopsService(t *testing.T) {
 	setNodeUnhealthy(c.nodes[2])
 
 	outCh := make(chan *Event, 10)
-	c.checkIfThisNodeNeedsAStateChange(context.Background(), outCh)
+	c.checkAndDoStateChange(context.Background(), outCh)
 
 	if c.nodes[0].Role != RoleSecondary {
 		t.Errorf("role = %v, want RoleSecondary", c.nodes[0].Role)
@@ -399,7 +400,7 @@ func TestCheckIfThisNodeNeedsAStateChange_PromotionStartsService(t *testing.T) {
 	setNodeUnhealthy(c.nodes[2])
 
 	outCh := make(chan *Event, 10)
-	c.checkIfThisNodeNeedsAStateChange(context.Background(), outCh)
+	c.checkAndDoStateChange(context.Background(), outCh)
 
 	if c.nodes[0].Role != RolePrimary {
 		t.Errorf("role = %v, want RolePrimary", c.nodes[0].Role)
@@ -424,7 +425,7 @@ func TestCheckIfThisNodeNeedsAStateChange_NoChange(t *testing.T) {
 	setNodeUnhealthy(c.nodes[2])
 
 	outCh := make(chan *Event, 10)
-	c.checkIfThisNodeNeedsAStateChange(context.Background(), outCh)
+	c.checkAndDoStateChange(context.Background(), outCh)
 
 	if c.nodes[0].Role != RoleSecondary {
 		t.Errorf("role = %v, want RoleSecondary", c.nodes[0].Role)
@@ -444,7 +445,7 @@ func TestSendState(t *testing.T) {
 	c.nodes[1].Role = RolePrimary
 
 	outCh := make(chan *Event, 10)
-	c.sendStateToNodes(outCh)
+	c.broadcastLocalNodeState(outCh)
 
 	if len(outCh) != 1 {
 		t.Fatalf("expected 1 event, got %d", len(outCh))
@@ -479,11 +480,11 @@ func TestStart_ProcessesNodeStateEvent(t *testing.T) {
 	c.eventSubscriber = &fakeSubscriber{events: []*Event{{
 		Type: NodeStateEvent,
 		Data: map[string]any{
-			"id":              json.Number("1"),
-			"gatewayHealthy":  true,
-			"drbdHealthy":     true,
-			"forcedUnhealthy": false,
-			"role":            json.Number(fmt.Sprintf("%d", RolePrimary)),
+			"id":               json.Number("1"),
+			"gateway_healthy":  true,
+			"drbd_healthy":     true,
+			"forced_unhealthy": false,
+			"role":             json.Number(fmt.Sprintf("%d", RolePrimary)),
 		},
 	}}}
 

@@ -108,3 +108,7 @@ func (p *NodeProxy) broadcastNodeState(
 	services := serviceManager.GetRunningServices()
 	outgoingEventCh <- NewNodeStateEvent(p.node, services)
 }
+
+func (p *NodeProxy) IsForcedUnhealthy() bool {
+	return p.node.ForceUnhealthy
+}

@@ -9,7 +9,7 @@ import (
 )
 
 type Config struct {
-	Debug bool
+	Debug bool `yaml:"debug"`
 	Nodes []struct {
 		Name         string `yaml:"name"`
 		IP           string `yaml:"ip"`
