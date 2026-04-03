@@ -487,6 +487,14 @@ func (c *Cluster) processClusterEvents(ctx context.Context, event *Event, outgoi
 		default:
 			slog.Warn("Received unknown cluster command", "command", d.Command)
 		}
+	case HeartbeatEvent:
+		d, err := event.ParseHeartbeatEventData()
+		if err != nil {
+			slog.Error("Failed to parse heartbeat event", "error", err)
+			return
+		}
+		c.nodes[d.ID].LastHeartbeat = d.Timestamp
+		slog.Debug("Received heartbeat", "node_id", d.ID)
 	}
 }
 
