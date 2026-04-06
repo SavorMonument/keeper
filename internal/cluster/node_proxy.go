@@ -109,6 +109,10 @@ func (p *NodeProxy) broadcastNodeState(
 	outgoingEventCh <- NewNodeStateEvent(p.node, services)
 }
 
+func (p *NodeProxy) UpdateLastHeartbeat() {
+	p.node.LastHeartbeat = time.Now().Unix()
+}
+
 func (p *NodeProxy) IsForcedUnhealthy() bool {
 	return p.node.ForceUnhealthy
 }

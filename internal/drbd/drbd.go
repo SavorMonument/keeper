@@ -35,7 +35,7 @@ func (d *DrbdService) GetStatus(resource string) (*DRBDStatus, error) {
 		return nil, fmt.Errorf("failed to get status: %w", err)
 	}
 
-	re := regexp.MustCompile(`(?s)` + resource + ` role:(Primary|Secondary|Unknown)\s*disk:(.+?)\s.*`)
+	re := regexp.MustCompile(`(?s)` + resource + ` role:(Primary|Secondary|Unknown).*disk:(.+?)\s.*`)
 	matches := re.FindStringSubmatch(string(out))
 	if len(matches) < 3 {
 		return nil, fmt.Errorf("unexpected status format: %s", string(out))

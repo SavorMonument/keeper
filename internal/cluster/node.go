@@ -7,28 +7,6 @@ import (
 	"keeper/internal/hardware"
 )
 
-// type State int
-//
-// const (
-//
-//	StateUnreachable State = iota
-//	StateHealthy
-//	StateUnhealthy
-//
-// )
-//
-//	func (s State) String() string {
-//		switch s {
-//		case StateUnreachable:
-//			return "Unreachable"
-//		case StateHealthy:
-//			return "Healthy"
-//		case StateUnhealthy:
-//			return "Unhealthy"
-//		default:
-//			return "InvalidState"
-//		}
-//	}
 type State int
 
 const (
@@ -43,8 +21,12 @@ const (
 // Transition states
 // - Secondary -> Primary: when the current primary node becomes unhealthy, a secondary node can be promoted to primary.
 // - Primary -> Secondary: when the current primary node becomes healthy again, it can be demoted to secondary.
+// - Unknown -> Degraded: when a node is unhealthy but still has some functionality, it can be marked as degraded.
 // - Unknown -> Secondary: when a node starts up, it can be assigned the secondary role until it is promoted to primary or quorum.
 // - Unknown -> Primary
+// - Unknown -> Down: when a node is completely unhealthy, it can be marked as down.
+// - Degraded -> Secondary: when a degraded node becomes healthy again, it can be demoted to secondary.
+// - Degraded -> Down: when a degraded node becomes completely unhealthy, it can be marked as down.
 
 func (r State) String() string {
 	switch r {

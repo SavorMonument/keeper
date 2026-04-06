@@ -4,16 +4,21 @@ type machineCommand int
 
 const (
 	machineCommandNone machineCommand = iota
-	machineCommandPromote
-	machineCommandDemote
+	machineCommandToDegraded
+	machineCommandToPrimary
+	machineCommandToSecondary
 )
 
 func (c machineCommand) String() string {
 	switch c {
-	case machineCommandPromote:
-		return "promote"
-	case machineCommandDemote:
-		return "demote"
+	case machineCommandNone:
+		return "none"
+	case machineCommandToDegraded:
+		return "to degraded"
+	case machineCommandToPrimary:
+		return "to primary"
+	case machineCommandToSecondary:
+		return "to secondary"
 	default:
 		return "none"
 	}
@@ -22,13 +27,20 @@ func (c machineCommand) String() string {
 type machineState int
 
 const (
+	// Posible next states: Secondary, Primary, Degraded
 	machineStateUnknown machineState = iota
+	// Posible next states: Primary, Degraded
 	machineStateSecondary
+	// Posible next states: Secondary, Demoting
 	machineStatePrimary
+	// Posible next states: Promoting, Secondary
+	machineStateDegraded
+	// Posible next states: Primary, Secondary
 	machineStatePromoting
+	// Posible next states: Secondary, Primary
 	machineStateDemoting
-	machineStateUnhealthy
-	machineStateForcedUnhealthy
+	// Posible next states: Degraded, Secondary, Primary
+	machineStateDegrading
 )
 
 func (s machineState) String() string {
@@ -39,24 +51,24 @@ func (s machineState) String() string {
 		return "Secondary"
 	case machineStatePrimary:
 		return "Primary"
+	case machineStateDegraded:
+		return "Degraded"
+	case machineStateDegrading:
+		return "Degrading"
 	case machineStatePromoting:
 		return "Promoting"
 	case machineStateDemoting:
 		return "Demoting"
-	case machineStateUnhealthy:
-		return "Isolated"
-	case machineStateForcedUnhealthy:
-		return "ForcedUnhealthy"
 	default:
 		return "Unknown"
 	}
 }
 
 type clusterStateSnapshot struct {
-	ClusterHasQuorum bool
-	ForceUnhealthy   bool
-	LocalNodeProxy   *NodeProxy
-	Nodes            []*Node
+	HasQuorum      bool
+	ForceUnhealthy bool
+	LocalNodeProxy *NodeProxy
+	Nodes          []*Node
 }
 
 type clusterStateTransition struct {
@@ -78,72 +90,113 @@ func newClusterStateMachine() *clusterStateMachine {
 
 func (m *clusterStateMachine) Transition(snapshot clusterStateSnapshot) clusterStateTransition {
 	transition := clusterStateTransition{
-		From: m.state,
-		To:   m.state,
+		From:    m.state,
+		To:      m.state,
+		Command: machineCommandNone,
 	}
 
-	shouldDemote := m.shouldDemote(snapshot)
-	shouldPromote := m.shouldPromote(snapshot)
-
-	if shouldDemote {
-		transition.To = machineStateDemoting
-		transition.Command = machineCommandDemote
-		transition.Reason = "demotion policy matched"
-		m.state = transition.To
-		return transition
+	// toState := m.state
+	switch m.state {
+	case machineStateUnknown:
+		if m.isDegradedMaterial(snapshot) {
+			transition.To = machineStateDegrading
+			transition.Reason = "degraded material detected"
+			transition.Command = machineCommandToDegraded
+		} else if m.isPrimaryMaterial(snapshot) {
+			transition.To = machineStatePromoting
+			transition.Reason = "primary material detected"
+			transition.Command = machineCommandToPrimary
+		} else {
+			transition.To = machineStateSecondary
+			transition.Reason = "no primary or degraded material detected"
+			transition.Command = machineCommandToSecondary
+		}
+	case machineStateSecondary:
+		if m.isDegradedMaterial(snapshot) {
+			transition.To = machineStateDegrading
+			transition.Reason = "degraded material detected"
+			transition.Command = machineCommandToDegraded
+		} else if m.isPrimaryMaterial(snapshot) {
+			transition.To = machineStatePromoting
+			transition.Reason = "primary material detected"
+			transition.Command = machineCommandToPrimary
+		}
+	case machineStatePrimary:
+		if m.isDegradedMaterial(snapshot) {
+			transition.To = machineStateDemoting
+			transition.Reason = "degraded material detected"
+			transition.Command = machineCommandToSecondary
+		} else if !m.isPrimaryMaterial(snapshot) {
+			transition.To = machineStateDegrading
+			transition.Reason = "no primary material detected"
+			transition.Command = machineCommandToSecondary
+		}
+	case machineStateDegraded:
+		if m.isPrimaryMaterial(snapshot) {
+			transition.To = machineStatePromoting
+			transition.Reason = "primary material detected"
+			transition.Command = machineCommandToPrimary
+		} else if !m.isDegradedMaterial(snapshot) {
+			transition.To = machineStateDemoting
+			transition.Reason = "no degraded material detected"
+			transition.Command = machineCommandToSecondary
+		}
 	}
 
-	if shouldPromote {
-		transition.To = machineStatePromoting
-		transition.Command = machineCommandPromote
-		transition.Reason = "promotion policy matched"
-		m.state = transition.To
-		return transition
-	}
-
-	switch {
-	case snapshot.LocalNodeProxy.IsForcedUnhealthy():
-		transition.To = machineStateForcedUnhealthy
-		transition.Reason = "node is forced unhealthy"
-	case !snapshot.ClusterHasQuorum || !snapshot.LocalNodeProxy.IsHealthy():
-		transition.To = machineStateUnhealthy
-		transition.Reason = "cluster or local node unhealthy"
-	case snapshot.LocalNodeProxy.State() == StatePrimary:
-		transition.To = machineStatePrimary
-		transition.Reason = "node is primary"
-	default:
-		transition.To = machineStateSecondary
-		transition.Reason = "node is secondary"
-	}
-
-	m.state = transition.To
 	return transition
 }
 
-func (m *clusterStateMachine) shouldDemote(snapshot clusterStateSnapshot) bool {
-	if snapshot.LocalNodeProxy.State() != StatePrimary {
-		return false
+func (m *clusterStateMachine) SuccessfulTransition(transition clusterStateTransition) State {
+	switch transition.Command {
+	case machineCommandToPrimary:
+		m.state = machineStatePrimary
+		return StatePrimary
+	case machineCommandToSecondary:
+		m.state = machineStateSecondary
+		return StateSecondary
+	case machineCommandToDegraded:
+		m.state = machineStateDegraded
+		return StateDegraded
 	}
-
-	if !snapshot.ClusterHasQuorum || !snapshot.LocalNodeProxy.IsHealthy() {
-		return true
-	}
-
-	for idx, node := range snapshot.Nodes {
-		if idx == snapshot.LocalNodeProxy.ID() {
-			break
-		}
-
-		if node.State == StateSecondary && node.isHealthy() {
-			return true
-		}
-	}
-
-	return false
+	return StateUnknown
 }
 
-func (m *clusterStateMachine) shouldPromote(snapshot clusterStateSnapshot) bool {
-	if !snapshot.LocalNodeProxy.IsHealthy() || !snapshot.ClusterHasQuorum {
+func (m *clusterStateMachine) UnsuccessfulTransition(transition clusterStateTransition) State {
+	m.state = transition.From
+	switch transition.From {
+	case machineStateUnknown:
+		return StateUnknown
+	case machineStateSecondary:
+		return StateSecondary
+	case machineStatePrimary:
+		return StatePrimary
+	case machineStateDegraded:
+		return StateDegraded
+	default:
+		return StateUnknown
+	}
+}
+
+// func (m *clusterStateMachine) isSecondaryMaterial(snapshot clusterStateSnapshot) bool {
+// 	if !snapshot.HasQuorum || !snapshot.LocalNodeProxy.IsHealthy() {
+// 		return false
+// 	}
+//
+// 	for idx, node := range snapshot.Nodes {
+// 		if idx == snapshot.LocalNodeProxy.ID() {
+// 			break
+// 		}
+//
+// 		if node.State == StateSecondary && node.isHealthy() {
+// 			return true
+// 		}
+// 	}
+//
+// 	return false
+// }
+
+func (m *clusterStateMachine) isPrimaryMaterial(snapshot clusterStateSnapshot) bool {
+	if !snapshot.LocalNodeProxy.IsHealthy() || !snapshot.HasQuorum || snapshot.ForceUnhealthy {
 		return false
 	}
 
@@ -167,4 +220,8 @@ func (m *clusterStateMachine) shouldPromote(snapshot clusterStateSnapshot) bool 
 	}
 
 	return false
+}
+
+func (m *clusterStateMachine) isDegradedMaterial(snapshot clusterStateSnapshot) bool {
+	return !snapshot.LocalNodeProxy.IsHealthy() && !snapshot.HasQuorum
 }

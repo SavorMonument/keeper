@@ -335,6 +335,15 @@ func (c *Cluster) Start(ctx context.Context) error {
 
 	startStateHearthbeat(ctx, c.localNodeProxy.ID(), outgoingEventCh)
 
+	quorumStateChangeCh := make(chan bool, 2)
+	startHealthCheck(
+		ctx,
+		quorumStateChangeCh,
+		func() bool {
+			return c.quorumCheck()
+		},
+		1, 5*time.Second)
+
 	// Start cluster event subscriber and heartbeat
 	if c.eventSubscriber == nil {
 		es, err := NewZMQSubscriber(c.nodes, c.localNodeProxy.ID(), c.zmqStarPort)
@@ -351,6 +360,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 	}()
 	nodeCheckTicker := time.NewTicker(5 * time.Second)
 
+	c.setCheckState()
 	slog.Debug("Entering main cluster loop")
 	for {
 		select {
@@ -360,71 +370,29 @@ func (c *Cluster) Start(ctx context.Context) error {
 			}
 			return nil
 		case cpuHealth := <-cpuStatusChan:
-			slog.Warn("Received CPU health change",
-				"isHealthy", cpuHealth,
-				"usage", fmt.Sprintf("%.2f%%", c.localNodeProxy.CPUSnapshot()),
-			)
-			msg := fmt.Sprintf("Healthy: %t\nUsage: %.2f%%",
-				cpuHealth,
-				c.localNodeProxy.CPUSnapshot(),
-			)
-			c.notifService.SendNotification(notifier.High, "CPU health change", msg)
+			c.cpuHealthEvent(cpuHealth)
 		case ramHealth := <-ramStatusChan:
-			memorySnapshot := c.localNodeProxy.MemorySnapshot()
-			slog.Warn("Received RAM health change",
-				"isHealthy", ramHealth,
-				"usage", fmt.Sprintf("%.2f/%.2f", memorySnapshot.UsedGB, memorySnapshot.TotalGB),
-			)
-			msg := fmt.Sprintf("Healthy: %t\nUsage: %.2f/%.2f GB",
-				ramHealth,
-				memorySnapshot.UsedGB,
-				memorySnapshot.TotalGB,
-			)
-			c.notifService.SendNotification(notifier.High, "RAM health change", msg)
+			c.ramHealthEvent(ramHealth)
 		case diskHealth := <-rootDiskStatusChan:
-			diskSnapshot := c.localNodeProxy.DiskSnapshots()[0]
-			slog.Warn("Received root disk health change",
-				"isHealthy", diskHealth,
-				"free_space",
-				fmt.Sprintf("%.2f GB", diskSnapshot.FreeGB),
-				"total_space", fmt.Sprintf("%.2f GB", diskSnapshot.TotalGB),
-			)
-			msg := fmt.Sprintf("Healthy: %t\nFree space: %.2f GB\nTotal space: %.2f GB",
-				diskHealth,
-				diskSnapshot.FreeGB,
-				diskSnapshot.TotalGB,
-			)
-			c.notifService.SendNotification(notifier.High, "Root disk health change", msg)
+			c.diskHealthEvent(diskHealth)
 		case newState := <-gatewayStateChangeCh:
-			slog.Info("Received gateway state change", "isHealthy", newState)
-			c.notifService.SendNotification(notifier.Medium, "Gateway state change", fmt.Sprintf("healthy: %t", newState))
-			c.localNodeProxy.SetGatewayHealth(
-				outgoingEventCh,
-				c.serviceManager,
-				newState)
-			slog.Log(ctx, TraceLevel, "Sent state update after gateway state change")
-			c.setCheckState()
+			c.gatewayStateEvent(ctx, outgoingEventCh, newState)
 		case newState := <-drbdStatusCh:
-			slog.Info("Received DRBD status change", "isHealthy", newState)
-			c.notifService.SendNotification(notifier.Medium, "DRBD state change", fmt.Sprintf("healthy: %t", newState))
-			c.localNodeProxy.SetDRBDHealth(
-				outgoingEventCh,
-				c.serviceManager,
-				newState)
-			slog.Log(ctx, TraceLevel, "Sent state update after DRBD status change")
-			c.setCheckState()
+			c.drbdHealthEvent(ctx, outgoingEventCh, newState)
+		case quorumState := <-quorumStateChangeCh:
+			c.quorumHealthEvent(ctx, outgoingEventCh, quorumState)
 		case event := <-clusterEventCh:
-			c.processClusterEvents(ctx, event, outgoingEventCh)
+			c.processClusterEvent(ctx, outgoingEventCh, event)
 		case <-nodeCheckTicker.C:
 			c.localNodeProxy.broadcastNodeState(outgoingEventCh, c.serviceManager)
-			c.setCheckState()
+			// c.setCheckState()
 		case <-c.checkState:
 			if len(clusterEventCh) == 0 {
 				c.checkAndDoStateChange(ctx, outgoingEventCh)
 			}
 		}
 		if c.debug {
-			c.DumpClusterToDisk("./cluster_state.json")
+			c.DumpClusterToDisk("/opt/keeper/cluster_state.json")
 		}
 	}
 }
@@ -436,7 +404,201 @@ func (c *Cluster) setCheckState() {
 	}
 }
 
-func (c *Cluster) processClusterEvents(ctx context.Context, event *Event, outgoingEventCh chan<- *Event) {
+func (c *Cluster) secondaryTransition(
+	ctx context.Context,
+	outgoingEventCh chan<- *Event,
+	transition clusterStateTransition,
+) {
+	slog.Info("Stopping services", "node_id", c.localNodeProxy.ID())
+
+	if err := c.serviceManager.Stop(ctx); err != nil {
+		slog.Error("Failed to stop services during demotion", "error", err)
+		c.stateMachine.UnsuccessfulTransition(transition)
+		return
+	}
+	newState := c.stateMachine.SuccessfulTransition(transition)
+	c.localNodeProxy.SetState(
+		outgoingEventCh,
+		c.serviceManager,
+		newState)
+}
+
+func (c *Cluster) primaryTransition(
+	ctx context.Context,
+	outgoingEventCh chan<- *Event,
+	transition clusterStateTransition,
+) {
+	slog.Info("Transitioning to primary, promoting", "node_id", c.localNodeProxy.ID())
+	c.localNodeProxy.SetState(
+		outgoingEventCh,
+		c.serviceManager,
+		StatePrimary)
+
+	slog.Log(ctx, TraceLevel, "Sent state update after promotion")
+
+	if err := c.serviceManager.Start(ctx); err != nil {
+		slog.Error("Failed to start services", "error", err)
+		newState := c.stateMachine.UnsuccessfulTransition(transition)
+		c.localNodeProxy.SetState(
+			outgoingEventCh,
+			c.serviceManager,
+			newState)
+		slog.Log(ctx, TraceLevel, "Sent state update after failed promotion")
+		return
+	}
+
+	newState := c.stateMachine.SuccessfulTransition(transition)
+	c.localNodeProxy.SetState(
+		outgoingEventCh,
+		c.serviceManager,
+		newState)
+	slog.Log(ctx, TraceLevel, "Sent state update after successful promotion")
+}
+
+func (c *Cluster) checkAndDoStateChange(
+	ctx context.Context,
+	outgoingEventCh chan<- *Event,
+) {
+	transition := c.stateMachine.Transition(c.currentStateSnapshot())
+
+	if transition.Command != machineCommandNone {
+		slog.Info(
+			"Found state transition",
+			"machine_from", transition.From.String(),
+			"machine_to", transition.To.String(),
+			"machine_reason", transition.Reason,
+			"command", transition.Command.String())
+	}
+
+	switch transition.Command {
+	case machineCommandToSecondary:
+		c.secondaryTransition(ctx, outgoingEventCh, transition)
+	case machineCommandToPrimary:
+		c.primaryTransition(ctx, outgoingEventCh, transition)
+	case machineCommandToDegraded:
+		c.secondaryTransition(ctx, outgoingEventCh, transition)
+	}
+}
+
+func (c *Cluster) broadcastLocalNodeState(outgoingEventCh chan<- *Event) {
+	c.localNodeProxy.broadcastNodeState(outgoingEventCh, c.serviceManager)
+}
+
+func (c *Cluster) currentStateSnapshot() clusterStateSnapshot {
+	return clusterStateSnapshot{
+		HasQuorum:      c.hasQuorum,
+		LocalNodeProxy: c.localNodeProxy,
+		ForceUnhealthy: c.nodes[c.localNodeProxy.ID()].ForceUnhealthy,
+		Nodes:          c.nodes,
+	}
+}
+
+func (c *Cluster) sendRequestStates(outgoingEventCh chan<- *Event) {
+	outgoingEventCh <- NewRequestStateEvent()
+}
+
+func (c *Cluster) quorumCheck() bool {
+	for _, node := range c.nodes {
+		if node.ID != c.localNodeProxy.ID() && !node.isReachable() {
+			node.State = StateDown
+		}
+	}
+
+	quorum := len(c.nodes) / 2
+	if !c.gatewayAsWitness {
+		quorum++
+	}
+
+	healthyCount := util.CountF(c.nodes, func(node *Node) bool {
+		return node.isHealthy()
+	})
+
+	if healthyCount >= quorum {
+		slog.Debug("Quorum check passed", "healthy_count", healthyCount, "quorum", quorum)
+		return true
+	}
+	slog.Warn("Quorum check failed", "healthy_count", healthyCount, "quorum", quorum)
+	return false
+}
+
+func (c *Cluster) cpuHealthEvent(cpuHealth bool) {
+	slog.Warn("Received CPU health change",
+		"isHealthy", cpuHealth,
+		"usage", fmt.Sprintf("%.2f%%", c.localNodeProxy.CPUSnapshot()),
+	)
+	msg := fmt.Sprintf("Healthy: %t\nUsage: %.2f%%",
+		cpuHealth,
+		c.localNodeProxy.CPUSnapshot(),
+	)
+	c.notifService.SendNotification(notifier.High, "CPU health change", msg)
+}
+
+func (c *Cluster) ramHealthEvent(ramHealth bool) {
+	memorySnapshot := c.localNodeProxy.MemorySnapshot()
+	slog.Warn("Received RAM health change",
+		"isHealthy", ramHealth,
+		"usage", fmt.Sprintf("%.2f/%.2f", memorySnapshot.UsedGB, memorySnapshot.TotalGB),
+	)
+	msg := fmt.Sprintf("Healthy: %t\nUsage: %.2f/%.2f GB",
+		ramHealth,
+		memorySnapshot.UsedGB,
+		memorySnapshot.TotalGB,
+	)
+	c.notifService.SendNotification(notifier.High, "RAM health change", msg)
+}
+
+func (c *Cluster) diskHealthEvent(diskHealth bool) {
+	diskSnapshot := c.localNodeProxy.DiskSnapshots()[0]
+	slog.Warn("Received root disk health change",
+		"isHealthy", diskHealth,
+		"free_space",
+		fmt.Sprintf("%.2f GB", diskSnapshot.FreeGB),
+		"total_space", fmt.Sprintf("%.2f GB", diskSnapshot.TotalGB),
+	)
+	msg := fmt.Sprintf("Healthy: %t\nFree space: %.2f GB\nTotal space: %.2f GB",
+		diskHealth,
+		diskSnapshot.FreeGB,
+		diskSnapshot.TotalGB,
+	)
+	c.notifService.SendNotification(notifier.High, "Root disk health change", msg)
+}
+
+func (c *Cluster) gatewayStateEvent(
+	ctx context.Context,
+	outgoingEventCh chan<- *Event,
+	newState bool,
+) {
+	slog.Info("Received gateway state change", "isHealthy", newState)
+	c.notifService.SendNotification(notifier.Medium, "Gateway state change", fmt.Sprintf("healthy: %t", newState))
+	c.localNodeProxy.SetGatewayHealth(outgoingEventCh, c.serviceManager, newState)
+	slog.Log(ctx, TraceLevel, "Sent state update after gateway state change")
+	c.setCheckState()
+}
+
+func (c *Cluster) drbdHealthEvent(
+	ctx context.Context,
+	outgoingEventCh chan<- *Event,
+	newState bool,
+) {
+	slog.Info("Received DRBD status change", "isHealthy", newState)
+	c.notifService.SendNotification(notifier.Medium, "DRBD state change", fmt.Sprintf("healthy: %t", newState))
+	c.localNodeProxy.SetDRBDHealth(outgoingEventCh, c.serviceManager, newState)
+	slog.Log(ctx, TraceLevel, "Sent state update after DRBD status change")
+	c.setCheckState()
+}
+
+func (c *Cluster) quorumHealthEvent(
+	ctx context.Context,
+	outgoingEventCh chan<- *Event,
+	quorumState bool,
+) {
+	slog.Info("Received quorum state change", "hasQuorum", quorumState)
+	c.notifService.SendNotification(notifier.High, "Quorum state change", fmt.Sprintf("quorum: %t", quorumState))
+	c.hasQuorum = quorumState
+	c.setCheckState()
+}
+
+func (c *Cluster) processClusterEvent(ctx context.Context, outgoingEventCh chan<- *Event, event *Event) {
 	switch event.Type {
 	case NodeStateEvent:
 		d, err := event.ParseNodeStateEventData()
@@ -495,114 +657,8 @@ func (c *Cluster) processClusterEvents(ctx context.Context, event *Event, outgoi
 		}
 		c.nodes[d.ID].LastHeartbeat = d.Timestamp
 		slog.Debug("Received heartbeat", "node_id", d.ID)
+	default:
+		slog.Warn("Received unknown event type", "type", event.Type)
 	}
-}
-
-func (c *Cluster) stopServices(
-	ctx context.Context,
-	outgoingEventCh chan<- *Event,
-) {
-	slog.Warn("Demoting this node to secondary", "node_id", c.localNodeProxy.ID())
-
-	if err := c.serviceManager.Stop(ctx); err != nil {
-		slog.Error("Failed to stop services", "error", err)
-		return
-	}
-
-	c.localNodeProxy.SetState(
-		outgoingEventCh,
-		c.serviceManager,
-		StateSecondary)
-}
-
-func (c *Cluster) startServices(
-	ctx context.Context,
-	outgoingEventCh chan<- *Event,
-) {
-	slog.Info("This node is now healthy and was secondary, promoting", "node_id", c.localNodeProxy.ID())
-	c.localNodeProxy.SetState(
-		outgoingEventCh,
-		c.serviceManager,
-		StatePrimary)
-
-	slog.Log(ctx, TraceLevel, "Sent state update after promotion")
-
-	if err := c.serviceManager.Start(ctx); err != nil {
-		slog.Error("Failed to start services", "error", err)
-		c.localNodeProxy.SetState(
-			outgoingEventCh,
-			c.serviceManager,
-			StateSecondary)
-		slog.Log(ctx, TraceLevel, "Sent state update after failed promotion")
-	}
-}
-
-func (c *Cluster) checkAndDoStateChange(
-	ctx context.Context,
-	outgoingEventCh chan<- *Event,
-) {
-	c.setUnreachableNodesToUnknown()
-
-	c.hasQuorum = c.quorumCheck()
-
-	transition := c.stateMachine.Transition(c.currentStateSnapshot())
-
-	if transition.Command != machineCommandNone {
-		slog.Info(
-			"Found state transition",
-			"machine_from", transition.From.String(),
-			"machine_to", transition.To.String(),
-			"machine_reason", transition.Reason,
-			"command", transition.Command.String())
-	}
-
-	switch transition.Command {
-	case machineCommandDemote:
-		c.stopServices(ctx, outgoingEventCh)
-	case machineCommandPromote:
-		c.startServices(ctx, outgoingEventCh)
-	}
-}
-
-func (c *Cluster) broadcastLocalNodeState(outgoingEventCh chan<- *Event) {
-	c.localNodeProxy.broadcastNodeState(outgoingEventCh, c.serviceManager)
-}
-
-func (c *Cluster) currentStateSnapshot() clusterStateSnapshot {
-	return clusterStateSnapshot{
-		ClusterHasQuorum: c.hasQuorum,
-		LocalNodeProxy:   c.localNodeProxy,
-		ForceUnhealthy:   c.nodes[c.localNodeProxy.ID()].ForceUnhealthy,
-		Nodes:            c.nodes,
-	}
-}
-
-func (c *Cluster) sendRequestStates(outgoingEventCh chan<- *Event) {
-	outgoingEventCh <- NewRequestStateEvent()
-}
-
-func (c *Cluster) quorumCheck() bool {
-	quorum := len(c.nodes) / 2
-	if !c.gatewayAsWitness {
-		quorum++
-	}
-
-	healthyCount := util.CountF(c.nodes, func(node *Node) bool {
-		return node.isHealthy()
-	})
-
-	if healthyCount >= quorum {
-		slog.Debug("Quorum check passed", "healthy_count", healthyCount, "quorum", quorum)
-		return true
-	}
-	slog.Warn("Quorum check failed", "healthy_count", healthyCount, "quorum", quorum)
-	return false
-}
-
-func (c *Cluster) setUnreachableNodesToUnknown() {
-	for _, node := range c.nodes {
-		if !node.isReachable() {
-			node.State = StateUnknown
-		}
-	}
+	c.setCheckState()
 }
