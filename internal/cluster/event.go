@@ -32,6 +32,7 @@ var ErrInvalidEventData = fmt.Errorf("invalid event data")
 
 const (
 	NodeStateEvent EventType = iota
+	// VoteEvent
 	HeartbeatEvent
 	RequestStateEvent
 	ExtenalCommandEvent
@@ -41,6 +42,8 @@ func (et EventType) String() string {
 	switch et {
 	case NodeStateEvent:
 		return "NodeState"
+	// case VoteEvent:
+	// 	return "Vote"
 	case HeartbeatEvent:
 		return "Heartbeat"
 	case RequestStateEvent:
@@ -57,20 +60,24 @@ type Event struct {
 	Data map[string]any `json:"data"`
 }
 
-// NodeStateEventData is the typed payload for NodeStateEvent.
 type NodeStateEventData struct {
 	ID              int                     `json:"id"`
 	GatewayHealthy  bool                    `json:"gateway_healthy"`
 	DRBDHealthy     bool                    `json:"drbd_healthy"`
 	ForcedUnhealthy bool                    `json:"forced_unhealthy"`
-	Role            State                    `json:"role"`
+	Role            State                   `json:"role"`
+	PrimaryVoteID   int                     `json:"primary_vote_id"`
 	CPUSnapshot     float64                 `json:"cpu_snapshot"`
 	MemorySnapshot  hardware.MemorySnapshot `json:"memory_snapshot"`
 	DiskSnapshots   []hardware.DiskSnapshot `json:"disk_snapshots"`
 	RunningServices []string                `json:"running_services"`
 }
 
-// HeartbeatEventData is the typed payload for HeartbeatEvent.
+// type VoteEventData struct {
+// 	ID        int `json:"id"`
+// 	PrimaryID int `json:"primary_id"`
+// }
+
 type HeartbeatEventData struct {
 	ID        int   `json:"id"`
 	Timestamp int64 `json:"timestamp"`
@@ -107,6 +114,7 @@ func NewNodeStateEvent(node *Node, runningServices []string) *Event {
 			"drbd_healthy":     node.DRBDHealthy,
 			"forced_unhealthy": node.ForceUnhealthy,
 			"role":             int(node.State),
+			"primary_vote_id":  node.PrimaryVoteID,
 			"cpu_snapshot":     node.CPUSnapshot,
 			"memory_snapshot":  node.MemorySnapshot,
 			"disk_snapshots":   node.DiskSnapshots,
@@ -115,7 +123,16 @@ func NewNodeStateEvent(node *Node, runningServices []string) *Event {
 	}
 }
 
-// NewHeartbeatEvent builds an Event from typed HeartbeatEventData.
+// func newVoteEvent(d VoteEventData) *Event {
+// 	return &Event{
+// 		Type: VoteEvent,
+// 		Data: map[string]any{
+// 			"id":         d.ID,
+// 			"primary_id": d.PrimaryID,
+// 		},
+// 	}
+// }
+
 func NewHeartbeatEvent(d HeartbeatEventData) *Event {
 	return &Event{
 		Type: HeartbeatEvent,
@@ -126,7 +143,6 @@ func NewHeartbeatEvent(d HeartbeatEventData) *Event {
 	}
 }
 
-// NewRequestStateEvent builds a RequestStateEvent (carries no payload).
 func NewRequestStateEvent() *Event {
 	return &Event{Type: RequestStateEvent}
 }
@@ -175,6 +191,11 @@ func (e *Event) ParseNodeStateEventData() (NodeStateEventData, error) {
 		return NodeStateEventData{}, fmt.Errorf("%w: invalid role %d", ErrInvalidEventData, roleInt)
 	}
 
+	voteID, err := util.MapInt(e.Data, "primary_vote_id")
+	if err != nil {
+		voteID = NoPrimaryVote
+	}
+
 	cpuSnapshot, err := util.MapFloat64(e.Data, "cpu_snapshot")
 	if err != nil {
 		cpuSnapshot = 0
@@ -201,6 +222,7 @@ func (e *Event) ParseNodeStateEventData() (NodeStateEventData, error) {
 		DRBDHealthy:     drbd,
 		ForcedUnhealthy: forcedUnhealthy,
 		Role:            role,
+		PrimaryVoteID:   voteID,
 		CPUSnapshot:     cpuSnapshot,
 		MemorySnapshot:  memorySnapshotMap,
 		DiskSnapshots:   diskSnapshots,
@@ -208,6 +230,35 @@ func (e *Event) ParseNodeStateEventData() (NodeStateEventData, error) {
 	}, nil
 }
 
+//	func (e *Event) ParseVoteEventData() (VoteEventData, error) {
+//		if e.Type != VoteEvent {
+//			return VoteEventData{}, fmt.Errorf(
+//				"%w: expected event type %v, got %v",
+//				ErrInvalidEventData, VoteEvent, e.Type,
+//			)
+//		}
+//
+//		id, err := util.MapInt(e.Data, "id")
+//		if err != nil {
+//			return VoteEventData{}, fmt.Errorf("%w: field \"id\": %v", ErrInvalidEventData, err)
+//		}
+//		if id < 0 {
+//			return VoteEventData{}, fmt.Errorf("%w: node id must be >= 0, got %d", ErrInvalidEventData, id)
+//		}
+//
+//		primaryID, err := util.MapInt(e.Data, "primary_id")
+//		if err != nil {
+//			return VoteEventData{}, fmt.Errorf("%w: field \"primary_id\": %v", ErrInvalidEventData, err)
+//		}
+//		if primaryID < 0 {
+//			return VoteEventData{}, fmt.Errorf("%w: primary node id must be >= 0, got %d", ErrInvalidEventData, primaryID)
+//		}
+//
+//		return VoteEventData{
+//			ID:        id,
+//			PrimaryID: primaryID,
+//		}, nil
+//	}
 func mapMemorySnapshot(m map[string]any, key string) (hardware.MemorySnapshot, error) {
 	val, ok := m[key].(map[string]any)
 	if !ok {

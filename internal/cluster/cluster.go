@@ -21,6 +21,7 @@ const (
 	CPUUsageThreshold      = 80.0
 	RAMUsageThreshold      = 80.0
 	DiskMinRequiredSpaceGB = 10
+	NoPrimaryVote          = -1
 )
 
 const TraceLevel slog.Level = -6
@@ -115,6 +116,7 @@ func NewClusterFromConfig(config *config.Config) (*Cluster, error) {
 			VipInterface:        nodeConfig.VIPInterface,
 			State:               StateSecondary,
 			HearthbeatThreshold: time.Duration(config.Cluster.HearthbeatIntervalSec) * time.Second * 3,
+			PrimaryVoteID:       NoPrimaryVote,
 		}
 	}
 
@@ -220,6 +222,7 @@ func (c *Cluster) DumpClusterToDisk(path string) {
 			"ip":                 node.IP,
 			"vip_interface":      node.VipInterface,
 			"role":               node.State.String(),
+			"primary_vote_id":    node.PrimaryVoteID,
 			"gateway_healthy":    node.GatewayHealthy,
 			"drbd_healthy":       node.DRBDHealthy,
 			"last_heartbeat":     node.LastHeartbeat,
@@ -397,6 +400,35 @@ func (c *Cluster) Start(ctx context.Context) error {
 	}
 }
 
+func (c *Cluster) checkAndDoStateChange(
+	ctx context.Context,
+	outgoingEventCh chan<- *Event,
+) {
+	c.localNodeProxy.UpdateLastHeartbeat()
+	c.updateStaleNodes()
+	c.localNodeProxy.SetPrimaryVoteID(
+		outgoingEventCh, c.serviceManager, c.determinePrimaryID())
+	transition := c.stateMachine.Transition(c.currentStateSnapshot())
+
+	if transition.Command != machineCommandNone {
+		slog.Info(
+			"Found state transition",
+			"machine_from", transition.From.String(),
+			"machine_to", transition.To.String(),
+			"machine_reason", transition.Reason,
+			"command", transition.Command.String())
+	}
+
+	switch transition.Command {
+	case machineCommandToSecondary:
+		c.secondaryTransition(ctx, outgoingEventCh, transition)
+	case machineCommandToPrimary:
+		c.primaryTransition(ctx, outgoingEventCh, transition)
+	case machineCommandToDegraded:
+		c.secondaryTransition(ctx, outgoingEventCh, transition)
+	}
+}
+
 func (c *Cluster) setCheckState() {
 	select {
 	case c.checkState <- struct{}{}:
@@ -455,41 +487,16 @@ func (c *Cluster) primaryTransition(
 	slog.Log(ctx, TraceLevel, "Sent state update after successful promotion")
 }
 
-func (c *Cluster) checkAndDoStateChange(
-	ctx context.Context,
-	outgoingEventCh chan<- *Event,
-) {
-	transition := c.stateMachine.Transition(c.currentStateSnapshot())
-
-	if transition.Command != machineCommandNone {
-		slog.Info(
-			"Found state transition",
-			"machine_from", transition.From.String(),
-			"machine_to", transition.To.String(),
-			"machine_reason", transition.Reason,
-			"command", transition.Command.String())
-	}
-
-	switch transition.Command {
-	case machineCommandToSecondary:
-		c.secondaryTransition(ctx, outgoingEventCh, transition)
-	case machineCommandToPrimary:
-		c.primaryTransition(ctx, outgoingEventCh, transition)
-	case machineCommandToDegraded:
-		c.secondaryTransition(ctx, outgoingEventCh, transition)
-	}
-}
-
 func (c *Cluster) broadcastLocalNodeState(outgoingEventCh chan<- *Event) {
 	c.localNodeProxy.broadcastNodeState(outgoingEventCh, c.serviceManager)
 }
 
 func (c *Cluster) currentStateSnapshot() clusterStateSnapshot {
 	return clusterStateSnapshot{
-		HasQuorum:      c.hasQuorum,
-		LocalNodeProxy: c.localNodeProxy,
-		ForceUnhealthy: c.nodes[c.localNodeProxy.ID()].ForceUnhealthy,
-		Nodes:          c.nodes,
+		HasQuorum:              c.hasQuorum,
+		LocalNodeProxy:         c.localNodeProxy,
+		RequiredNodesForQuorum: c.requiredNodesForQuorum(),
+		Nodes:                  c.nodes,
 	}
 }
 
@@ -497,17 +504,25 @@ func (c *Cluster) sendRequestStates(outgoingEventCh chan<- *Event) {
 	outgoingEventCh <- NewRequestStateEvent()
 }
 
-func (c *Cluster) quorumCheck() bool {
+func (c *Cluster) updateStaleNodes() {
 	for _, node := range c.nodes {
 		if node.ID != c.localNodeProxy.ID() && !node.isReachable() {
 			node.State = StateDown
+			node.PrimaryVoteID = NoPrimaryVote
 		}
 	}
+}
 
+func (c *Cluster) requiredNodesForQuorum() int {
 	quorum := len(c.nodes) / 2
 	if !c.gatewayAsWitness {
 		quorum++
 	}
+	return quorum
+}
+
+func (c *Cluster) quorumCheck() bool {
+	quorum := c.requiredNodesForQuorum()
 
 	healthyCount := util.CountF(c.nodes, func(node *Node) bool {
 		return node.isHealthy()
@@ -609,6 +624,7 @@ func (c *Cluster) processClusterEvent(ctx context.Context, outgoingEventCh chan<
 		c.nodes[d.ID].GatewayHealthy = d.GatewayHealthy
 		c.nodes[d.ID].DRBDHealthy = d.DRBDHealthy
 		c.nodes[d.ID].State = d.Role
+		c.nodes[d.ID].PrimaryVoteID = d.PrimaryVoteID
 		c.nodes[d.ID].ForceUnhealthy = d.ForcedUnhealthy
 		c.nodes[d.ID].LastHeartbeat = time.Now().Unix()
 
@@ -661,4 +677,13 @@ func (c *Cluster) processClusterEvent(ctx context.Context, outgoingEventCh chan<
 		slog.Warn("Received unknown event type", "type", event.Type)
 	}
 	c.setCheckState()
+}
+
+func (c *Cluster) determinePrimaryID() int {
+	for _, node := range c.nodes {
+		if node.isHealthy() {
+			return node.ID
+		}
+	}
+	return NoPrimaryVote
 }

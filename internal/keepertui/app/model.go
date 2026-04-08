@@ -17,7 +17,8 @@ type nodeView struct {
 	ID              int
 	Hostname        string
 	IP              string
-	Role            cluster.State
+	State           cluster.State
+	PrimaryVoteID   int
 	GatewayHealthy  bool
 	DRBDHealthy     bool
 	ForcedUnhealthy bool
@@ -51,7 +52,7 @@ func newDashboardModelFromConfig(cfg *config.Config) *dashboardModel {
 			ID:       i,
 			Hostname: n.Name,
 			IP:       n.IP,
-			Role:     cluster.StateUnknown,
+			State:    cluster.StateUnknown,
 		}
 	}
 
@@ -68,7 +69,8 @@ func (m *dashboardModel) updateNodeFromStateEvent(event *cluster.Event) error {
 
 	node := m.nodes[typed.ID]
 
-	node.Role = typed.Role
+	node.State = typed.Role
+	node.PrimaryVoteID = typed.PrimaryVoteID
 	node.GatewayHealthy = typed.GatewayHealthy
 	node.DRBDHealthy = typed.DRBDHealthy
 	node.ForcedUnhealthy = typed.ForcedUnhealthy

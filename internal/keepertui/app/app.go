@@ -4,6 +4,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -205,7 +206,7 @@ func (a *App) render() {
 
 	a.table.Clear()
 	headers := []string{
-		"ID", "Host", "IP", "Role", "Healthy", "Gateway", "DRBD", "Forced", "CPU%", "Mem%", "Mem(GB)", "Disk Free(GB)", "Services", "Last Update",
+		"ID", "Host", "IP", "Role", "Healthy", "Gateway", "DRBD", "Forced", "CPU%", "Mem%", "Mem(GB)", "Disk Free(GB)", "Services", "Primary vote", "Last Update",
 	}
 	for c, h := range headers {
 		cell := tview.NewTableCell(h).
@@ -257,7 +258,7 @@ func (a *App) render() {
 			{text: fmt.Sprintf("%d", node.ID), color: tcell.ColorWhite},
 			{text: emptyFallback(node.Hostname, "-"), color: tcell.ColorWhite},
 			{text: emptyFallback(node.IP, "-"), color: tcell.ColorWhite},
-			{text: staleAwareRole(node.Role, isStale).String(), color: tcell.ColorLightSkyBlue},
+			{text: staleAwareRole(node.State, isStale).String(), color: tcell.ColorLightSkyBlue},
 			{text: healthText, color: healthColor},
 			{text: boolToText(staleAwareBool(node.GatewayHealthy, isStale)), color: boolToColor(staleAwareBool(node.GatewayHealthy, isStale))},
 			{text: boolToText(staleAwareBool(node.DRBDHealthy, isStale)), color: boolToColor(staleAwareBool(node.DRBDHealthy, isStale))},
@@ -267,6 +268,7 @@ func (a *App) render() {
 			{text: staleAwareMem(node.MemorySnapshot, isStale), color: tcell.ColorWhite},
 			{text: fmt.Sprintf("%.1f", diskFree), color: tcell.ColorWhite},
 			{text: staleAwareString(serviceText, isStale), color: tcell.ColorWhite},
+			{text: staleAwareString(strconv.Itoa(node.PrimaryVoteID), isStale), color: tcell.ColorWhite},
 			{text: lastUpdate, color: lastUpdateColor},
 		}
 

@@ -124,6 +124,10 @@ func (fs *fileSystemImpl) Unmount(ctx context.Context, path string) error {
 	cmd := exec.CommandContext(ctx, "/bin/umount", path)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		// if it is not mounted (error 32)
+		if strings.Contains(string(out), "not mounted") {
+			return nil
+		}
 		return fmt.Errorf("umount %q: %w: %s", path, err, string(out))
 	}
 	return nil

@@ -200,12 +200,12 @@ func (sm *DockerServiceManager) Update(ctx context.Context) error {
 		}
 
 		// TODO: check required port as well
-		if web_service, ok := project.Services["web"]; !ok {
+		if webService, ok := project.Services["web"]; !ok {
 			slog.Warn("Project does not have a 'web' service, skipping project", "app", app)
 			continue
 		} else {
 			// Attach the nginx network
-			web_service.Networks[NginxNetworkName] = &types.ServiceNetworkConfig{
+			webService.Networks[NginxNetworkName] = &types.ServiceNetworkConfig{
 				Aliases: []string{app + "-web"},
 			}
 		}
@@ -368,10 +368,9 @@ func (sm *DockerServiceManager) startNginx(ctx context.Context) error {
 		// Connect the app's 'web' container to the nginx network so nginx can
 		// reach it. The convention is that every project must have a service
 		// named 'web' running on port 8080.
-		webContainer := appName + "_web_1"
+		webContainer := appName + "-web-1"
 		if err := sm.dockerHandler.ConnectNetwork(ctx, NginxNetworkName, webContainer); err != nil {
-			// Non-fatal: log the error but continue so other services are not
-			// blocked.
+			// log the error but continue so other services are not blocked.
 			slog.Error("Failed to attach nginx network to service container",
 				"service", appName, "container", webContainer, "error", err)
 		}

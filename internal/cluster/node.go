@@ -53,6 +53,7 @@ type Node struct {
 	IP                  string
 	VipInterface        string
 	HearthbeatThreshold time.Duration
+	PrimaryVoteID       int
 
 	State          State
 	GatewayHealthy bool

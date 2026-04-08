@@ -69,6 +69,17 @@ func (p *NodeProxy) DiskSnapshots() []hardware.DiskSnapshot {
 	return p.node.DiskSnapshots
 }
 
+func (p *NodeProxy) SetPrimaryVoteID(
+	outgoingEventCh chan<- *Event,
+	serviceManager ServiceHandler,
+	voteID int,
+) {
+	if p.node.PrimaryVoteID != voteID {
+		p.node.PrimaryVoteID = voteID
+		p.broadcastNodeState(outgoingEventCh, serviceManager)
+	}
+}
+
 func (p *NodeProxy) SetGatewayHealth(
 	outgoingEventCh chan<- *Event,
 	serviceManager ServiceHandler,
