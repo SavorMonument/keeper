@@ -127,7 +127,7 @@ func newTestCluster(nodeCount int, thisNodeIdx int) *Cluster {
 		checkState:       make(chan struct{}, 1),
 		gatewayURI:       "gateway.local:443",
 		drbdResourceName: "cluster_storage",
-		zmqStarPort:      5000,
+		zmqPort:      5000,
 	}
 }
 

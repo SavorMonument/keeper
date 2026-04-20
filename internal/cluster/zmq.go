@@ -15,8 +15,8 @@ const ReconnectMAXInterval = time.Second
 
 const externalCommandPortOffset = 1000
 
-func ExternalCommandPort(zmqStartPort, nodeID int) int {
-	return zmqStartPort + externalCommandPortOffset + nodeID
+func ExternalCommandPort(zmqStartPort int) int {
+	return zmqStartPort + externalCommandPortOffset
 }
 
 type ClusterEventsPublisher interface {
@@ -75,22 +75,21 @@ func (p *ZMQPublisher) sendEvent(event *Event) {
 	}
 }
 
-// func (p *ZMQPublisher) sendHeartbeat(nodeID int) {
-// 	heartbeatEvent, err := NewHeartbeatEvent(HeartbeatEventData{
-// 		ID:        nodeID,
-// 		Timestamp: time.Now().Unix(),
-// 	})
-// 	if err != nil {
-// 		slog.Error("Failed to construct heartbeat event", "error", err)
-// 		return
-// 	}
-// 	eventData, _ := json.Marshal(heartbeatEvent)
-// 	_, err = p.socket.Send(string(eventData), 0)
-// 	if err != nil {
-// 		slog.Error("Failed to publish heartbeat", "error", err)
-// 	}
-// }
-//
+//	func (p *ZMQPublisher) sendHeartbeat(nodeID int) {
+//		heartbeatEvent, err := NewHeartbeatEvent(HeartbeatEventData{
+//			ID:        nodeID,
+//			Timestamp: time.Now().Unix(),
+//		})
+//		if err != nil {
+//			slog.Error("Failed to construct heartbeat event", "error", err)
+//			return
+//		}
+//		eventData, _ := json.Marshal(heartbeatEvent)
+//		_, err = p.socket.Send(string(eventData), 0)
+//		if err != nil {
+//			slog.Error("Failed to publish heartbeat", "error", err)
+//		}
+//	}
 type ClusterEventsSubscriber interface {
 	subscribe(
 		ctx context.Context,
@@ -129,13 +128,13 @@ func NewZMQSubscriber(
 		}
 		slog.Debug("Connecting to node", "node_id", node.ID, "ip", node.IP)
 
-		addr := fmt.Sprintf("tcp://%s:%d", node.IP, zmqStarPort+idx)
+		addr := fmt.Sprintf("tcp://%s:%d", node.IP, zmqStarPort)
 		if err := subscriber.Connect(addr); err != nil {
 			slog.Error("Failed to connect to node", "node_id", node.ID, "addr", addr, "err", err)
 		}
 	}
 
-	externalCommandAddr := fmt.Sprintf("tcp://%s:%d", nodes[thisNode].IP, ExternalCommandPort(zmqStarPort, thisNode))
+	externalCommandAddr := fmt.Sprintf("tcp://%s:%d", nodes[thisNode].IP, ExternalCommandPort(zmqStarPort))
 	if err := subscriber.Bind(externalCommandAddr); err != nil {
 		return nil, fmt.Errorf("failed to bind external command interface %s: %w", externalCommandAddr, err)
 	}

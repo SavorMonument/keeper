@@ -94,7 +94,7 @@ type Cluster struct {
 	storagePath       string
 	gatewayURI        string
 	vip               string
-	zmqStarPort       int
+	zmqPort           int
 	drbdResourceName  string
 
 	// Abstractions for testing
@@ -125,11 +125,11 @@ func NewClusterFromConfig(config *config.Config) (*Cluster, error) {
 		return nil, fmt.Errorf("at least 2 nodes are required to form a cluster")
 	} else if config.Cluster.StoragePath == "" {
 		return nil, fmt.Errorf("storage path is required for cluster state")
-	} else if config.GatewayURI == "" {
+	} else if config.Cluster.GatewayURI == "" {
 		return nil, fmt.Errorf("gateway URI is required for health checks")
 	} else if config.Cluster.IP == "" {
 		return nil, fmt.Errorf("cluster VIP IP is required")
-	} else if config.Cluster.ZMQStartPort == 0 {
+	} else if config.Cluster.ZMQPort == 0 {
 		return nil, fmt.Errorf("cluster ZMQ start port is required")
 	} else if config.Cluster.HearthbeatIntervalSec <= 0 {
 		return nil, fmt.Errorf("cluster heartbeat interval must be greater than 0")
@@ -190,10 +190,10 @@ func NewClusterFromConfig(config *config.Config) (*Cluster, error) {
 		notifService:      notifService,
 		gatewayAsWitness:  config.Cluster.GatewayAsWitness,
 		heartbeatInterval: time.Duration(config.Cluster.HearthbeatIntervalSec) * time.Second,
-		gatewayURI:        config.GatewayURI,
+		gatewayURI:        config.Cluster.GatewayURI,
 		vip:               config.Cluster.IP,
 		drbdResourceName:  config.DRBD.ResourceName,
-		zmqStarPort:       config.Cluster.ZMQStartPort,
+		zmqPort:           config.Cluster.ZMQPort,
 		gatewayChecker:    hardware.CheckTCPConn,
 		cpuChecker:        hardware.GetCPUUsage,
 		ramChecker:        hardware.GetMemoryUsage,
@@ -328,7 +328,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 
 	// Start cluster event publisher
 	if c.eventPublisher == nil {
-		zmqPublisher, err := NewZMQPublisher(c.localNodeProxy.IP(), c.zmqStarPort+c.localNodeProxy.ID())
+		zmqPublisher, err := NewZMQPublisher(c.localNodeProxy.IP(), c.zmqPort)
 		if err != nil {
 			return fmt.Errorf("failed to create ZMQ socket: %w", err)
 		}
@@ -349,7 +349,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 
 	// Start cluster event subscriber and heartbeat
 	if c.eventSubscriber == nil {
-		es, err := NewZMQSubscriber(c.nodes, c.localNodeProxy.ID(), c.zmqStarPort)
+		es, err := NewZMQSubscriber(c.nodes, c.localNodeProxy.ID(), c.zmqPort)
 		if err != nil {
 			return fmt.Errorf("failed to create ZMQ socket: %w", err)
 		}

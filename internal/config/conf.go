@@ -23,13 +23,13 @@ type Config struct {
 		StoragePath           string `yaml:"storage_path"`
 		ServiceRepoURL        string `yaml:"service_repo_url"`
 		GatewayAsWitness      bool   `yaml:"gateway_as_witness"`
-		ZMQStartPort          int    `yaml:"zmq_start_port"`
+		ZMQPort               int    `yaml:"zmq_port"`
+		GatewayURI            string `yaml:"gateway_uri"`
 	} `yaml:"cluster"`
 	DRBD struct {
 		ResourceName string `yaml:"resource_name"`
 		Device       string `yaml:"device"`
 	} `yaml:"drbd"`
-	GatewayURI         string `yaml:"gateway_uri"`
 	InstallPath        string `yaml:"deploy_location"`
 	EmailNotifications []struct {
 		Severity   string   `yaml:"severity"`

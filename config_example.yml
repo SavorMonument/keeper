@@ -10,7 +10,7 @@ cluster:
   ip: "10.0.0.2"
   zmq_start_port: 5555
   storage_path: /mnt/cluster_storage
-  service_repo_url: https://oauth2:[secret_key]@gitlab.conta.utcnhpc.ro/surname.name/[repo_name]
+  service_repo_url: https://oauth2:[secret_key]@[server_url]/surname.name/[repo_name]
   gateway_as_witness: false
 email_notifications:
   - smtp_server: "smtp_server.com"
