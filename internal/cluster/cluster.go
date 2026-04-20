@@ -114,7 +114,7 @@ func NewClusterFromConfig(config *config.Config) (*Cluster, error) {
 			Hostname:            nodeConfig.Name,
 			IP:                  nodeConfig.IP,
 			VipInterface:        nodeConfig.VIPInterface,
-			State:               StateSecondary,
+			State:               StateInitializing,
 			HearthbeatThreshold: time.Duration(config.Cluster.HearthbeatIntervalSec) * time.Second * 3,
 			PrimaryVoteID:       NoPrimaryVote,
 		}
@@ -271,7 +271,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 			c.localNodeProxy.SetCPUSnapshot(cpuProc)
 			return cpuProc < CPUUsageThreshold
 		},
-		3, 6*time.Second)
+		3, 6*time.Second, true)
 
 	ramStatusChan := make(chan bool)
 	startHealthCheck(
@@ -286,7 +286,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 			c.localNodeProxy.SetMemorySnapshot(ramProc)
 			return ramProc.UsedPercent < RAMUsageThreshold
 		},
-		3, 5*time.Second)
+		3, 5*time.Second, true)
 
 	rootDiskStatusChan := make(chan bool)
 	startHealthCheck(
@@ -301,7 +301,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 			c.localNodeProxy.SetDiskSnapshots([]hardware.DiskSnapshot{diskProc})
 			return diskProc.FreeGB > DiskMinRequiredSpaceGB
 		},
-		3, 10*time.Second)
+		3, 10*time.Second, true)
 
 	// Start DRBD health checks
 	drbdStatusCh := make(chan bool)
@@ -315,7 +315,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 				return false
 			}
 			return status.DiskState == "UpToDate"
-		}, 5, 2*time.Second)
+		}, 5, 2*time.Second, false)
 
 	// Start gateway health checks
 	gatewayStateChangeCh := make(chan bool)
@@ -324,7 +324,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 		gatewayStateChangeCh,
 		func() bool {
 			return c.gatewayChecker(c.gatewayURI, 5*time.Second)
-		}, 5, 5*time.Second)
+		}, 5, 5*time.Second, false)
 
 	// Start cluster event publisher
 	if c.eventPublisher == nil {
@@ -345,7 +345,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 		func() bool {
 			return c.quorumCheck()
 		},
-		1, 5*time.Second)
+		1, 5*time.Second, false)
 
 	// Start cluster event subscriber and heartbeat
 	if c.eventSubscriber == nil {
@@ -541,11 +541,13 @@ func (c *Cluster) cpuHealthEvent(cpuHealth bool) {
 		"isHealthy", cpuHealth,
 		"usage", fmt.Sprintf("%.2f%%", c.localNodeProxy.CPUSnapshot()),
 	)
-	msg := fmt.Sprintf("Healthy: %t\nUsage: %.2f%%",
-		cpuHealth,
-		c.localNodeProxy.CPUSnapshot(),
-	)
-	c.notifService.SendNotification(notifier.High, "CPU health change", msg)
+	if !c.stateMachine.IsInitilizing() {
+		msg := fmt.Sprintf("Healthy: %t\nUsage: %.2f%%",
+			cpuHealth,
+			c.localNodeProxy.CPUSnapshot(),
+		)
+		c.notifService.SendNotification(notifier.High, "CPU health change", msg)
+	}
 }
 
 func (c *Cluster) ramHealthEvent(ramHealth bool) {
@@ -554,12 +556,14 @@ func (c *Cluster) ramHealthEvent(ramHealth bool) {
 		"isHealthy", ramHealth,
 		"usage", fmt.Sprintf("%.2f/%.2f", memorySnapshot.UsedGB, memorySnapshot.TotalGB),
 	)
-	msg := fmt.Sprintf("Healthy: %t\nUsage: %.2f/%.2f GB",
-		ramHealth,
-		memorySnapshot.UsedGB,
-		memorySnapshot.TotalGB,
-	)
-	c.notifService.SendNotification(notifier.High, "RAM health change", msg)
+	if !c.stateMachine.IsInitilizing() {
+		msg := fmt.Sprintf("Healthy: %t\nUsage: %.2f/%.2f GB",
+			ramHealth,
+			memorySnapshot.UsedGB,
+			memorySnapshot.TotalGB,
+		)
+		c.notifService.SendNotification(notifier.High, "RAM health change", msg)
+	}
 }
 
 func (c *Cluster) diskHealthEvent(diskHealth bool) {
@@ -570,12 +574,14 @@ func (c *Cluster) diskHealthEvent(diskHealth bool) {
 		fmt.Sprintf("%.2f GB", diskSnapshot.FreeGB),
 		"total_space", fmt.Sprintf("%.2f GB", diskSnapshot.TotalGB),
 	)
-	msg := fmt.Sprintf("Healthy: %t\nFree space: %.2f GB\nTotal space: %.2f GB",
-		diskHealth,
-		diskSnapshot.FreeGB,
-		diskSnapshot.TotalGB,
-	)
-	c.notifService.SendNotification(notifier.High, "Root disk health change", msg)
+	if !c.stateMachine.IsInitilizing() {
+		msg := fmt.Sprintf("Healthy: %t\nFree space: %.2f GB\nTotal space: %.2f GB",
+			diskHealth,
+			diskSnapshot.FreeGB,
+			diskSnapshot.TotalGB,
+		)
+		c.notifService.SendNotification(notifier.High, "Root disk health change", msg)
+	}
 }
 
 func (c *Cluster) gatewayStateEvent(
@@ -584,7 +590,9 @@ func (c *Cluster) gatewayStateEvent(
 	newState bool,
 ) {
 	slog.Info("Received gateway state change", "isHealthy", newState)
-	c.notifService.SendNotification(notifier.Medium, "Gateway state change", fmt.Sprintf("healthy: %t", newState))
+	if !c.stateMachine.IsInitilizing() {
+		c.notifService.SendNotification(notifier.Medium, "Gateway state change", fmt.Sprintf("healthy: %t", newState))
+	}
 	c.localNodeProxy.SetGatewayHealth(outgoingEventCh, c.serviceManager, newState)
 	slog.Log(ctx, TraceLevel, "Sent state update after gateway state change")
 	c.setCheckState()
@@ -596,7 +604,9 @@ func (c *Cluster) drbdHealthEvent(
 	newState bool,
 ) {
 	slog.Info("Received DRBD status change", "isHealthy", newState)
-	c.notifService.SendNotification(notifier.Medium, "DRBD state change", fmt.Sprintf("healthy: %t", newState))
+	if !c.stateMachine.IsInitilizing() {
+		c.notifService.SendNotification(notifier.Medium, "DRBD state change", fmt.Sprintf("healthy: %t", newState))
+	}
 	c.localNodeProxy.SetDRBDHealth(outgoingEventCh, c.serviceManager, newState)
 	slog.Log(ctx, TraceLevel, "Sent state update after DRBD status change")
 	c.setCheckState()
@@ -608,7 +618,9 @@ func (c *Cluster) quorumHealthEvent(
 	quorumState bool,
 ) {
 	slog.Info("Received quorum state change", "hasQuorum", quorumState)
-	c.notifService.SendNotification(notifier.High, "Quorum state change", fmt.Sprintf("quorum: %t", quorumState))
+	if !c.stateMachine.IsInitilizing() {
+		c.notifService.SendNotification(notifier.High, "Quorum state change", fmt.Sprintf("quorum: %t", quorumState))
+	}
 	c.hasQuorum = quorumState
 	c.setCheckState()
 }

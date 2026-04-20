@@ -11,6 +11,7 @@ type State int
 
 const (
 	StateUnknown State = iota
+	StateInitializing
 	StateSecondary
 	StatePrimary
 	StateDegraded
@@ -32,6 +33,8 @@ func (r State) String() string {
 	switch r {
 	case StateUnknown:
 		return "Unknown"
+	case StateInitializing:
+		return "Initializing"
 	case StateSecondary:
 		return "Secondary"
 	case StatePrimary:

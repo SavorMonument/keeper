@@ -13,12 +13,14 @@ func startHealthCheck(
 	f func() bool,
 	checkPoolSize int,
 	checkInterval time.Duration,
+	startState bool,
 ) {
 	threshold := (checkPoolSize + 1) / 2
 	checks := util.NewRollingSlice[bool](checkPoolSize)
 	stateCheckCh := make(chan bool, 10)
 	ticker := time.NewTicker(checkInterval)
-	isHealthy := false
+	isHealthy := startState
+	initializing := true
 
 	go func() {
 		for {
@@ -30,10 +32,15 @@ func startHealthCheck(
 
 				if isHealthy && checks.Count(false) >= threshold {
 					isHealthy = false
-					stateCh <- false
+					stateCh <- isHealthy
+					initializing = false
 				} else if !isHealthy && checks.Count(true) >= threshold {
 					isHealthy = true
-					stateCh <- true
+					stateCh <- isHealthy
+					initializing = false
+				} else if initializing && checks.AtCapacity() {
+					stateCh <- isHealthy
+					initializing = false
 				}
 
 			case <-ticker.C:

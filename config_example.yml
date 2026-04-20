@@ -1,0 +1,42 @@
+debug: true
+deploy_location: /opt/keeper
+drbd:
+  resource_name: "cluster_storage"
+  device: "/dev/drbd0"
+  port: 7789
+gateway_uri: 8.8.8.8:53
+cluster:
+  heartbeat_interval_sec: 5
+  ip: "10.0.0.2"
+  zmq_start_port: 5555
+  storage_path: /mnt/cluster_storage
+  service_repo_url: https://oauth2:[secret_key]@gitlab.conta.utcnhpc.ro/surname.name/[repo_name]
+  gateway_as_witness: false
+email_notifications:
+  - smtp_server: "smtp_server.com"
+    smtp_port: 465
+    username: "username"
+    password: "secret_password"
+    severity: "high" # low, high
+    recepients:
+      - admin@example.com
+telegram_notifications:
+  - token: "secret_token"
+    chat_id: "chat_id"
+    severity: "low"
+nodes:
+  - name: "cluster-node-0"
+    ip: "10.0.0.3"
+    vip_interface: "enp0"
+    ssh_user: "root"
+    drbd_disk: "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1"
+  - name: "cluster-node-1"
+    ip: "10.0.0.4"
+    vip_interface: "enp0"
+    ssh_user: "root"
+    drbd_disk: "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1"
+  - name: "cluster-node-2"
+    ip: "10.0.0.5"
+    vip_interface: "enp0"
+    ssh_user: "root"
+    drbd_disk: "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1"

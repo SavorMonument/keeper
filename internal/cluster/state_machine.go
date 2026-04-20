@@ -2,6 +2,8 @@ package cluster
 
 import (
 	"fmt"
+	"log/slog"
+	"time"
 
 	"keeper/internal/util"
 )
@@ -14,6 +16,8 @@ const (
 	machineCommandToPrimary
 	machineCommandToSecondary
 )
+
+const InitializationDelay = 20 * time.Second
 
 func (c machineCommand) String() string {
 	switch c {
@@ -90,11 +94,19 @@ type clusterStateTransition struct {
 }
 
 type clusterStateMachine struct {
-	state machineState
+	state          machineState
+	startTimestamp int64
 }
 
 func newClusterStateMachine() *clusterStateMachine {
-	return &clusterStateMachine{state: machineStateUnknown}
+	return &clusterStateMachine{
+		state:          machineStateInitializing,
+		startTimestamp: time.Now().Unix(),
+	}
+}
+
+func (m *clusterStateMachine) IsInitilizing() bool {
+	return m.state == machineStateInitializing
 }
 
 func (m *clusterStateMachine) Transition(snapshot clusterStateSnapshot) clusterStateTransition {
@@ -104,9 +116,14 @@ func (m *clusterStateMachine) Transition(snapshot clusterStateSnapshot) clusterS
 		Command: machineCommandNone,
 	}
 
+	if time.Now().Unix()-m.startTimestamp < int64(InitializationDelay.Seconds()) {
+		slog.Debug("Skipping state check during initialization delay")
+		return transition
+	}
+
 	// toState := m.state
 	switch m.state {
-	case machineStateUnknown:
+	case machineStateInitializing, machineStateUnknown:
 		if ok, reason := m.isDegradedMaterial(snapshot); ok {
 			transition.To = machineStateDegrading
 			transition.Reason = "degraded material detected: " + reason
@@ -173,8 +190,8 @@ func (m *clusterStateMachine) SuccessfulTransition(transition clusterStateTransi
 func (m *clusterStateMachine) UnsuccessfulTransition(transition clusterStateTransition) State {
 	m.state = transition.From
 	switch transition.From {
-	case machineStateUnknown:
-		return StateUnknown
+	case machineStateInitializing:
+		return StateInitializing
 	case machineStateSecondary:
 		return StateSecondary
 	case machineStatePrimary:
@@ -221,15 +238,6 @@ func (m *clusterStateMachine) isPrimaryMaterial(snapshot clusterStateSnapshot) b
 	if votes >= snapshot.RequiredNodesForQuorum {
 		return true
 	}
-
-	// for idx, node := range snapshot.Nodes {
-	// 	if node.isHealthy() && idx != snapshot.LocalNodeProxy.ID() {
-	// 		return false
-	// 	}
-	// 	if idx == snapshot.LocalNodeProxy.ID() {
-	// 		return true
-	// 	}
-	// }
 
 	return false
 }

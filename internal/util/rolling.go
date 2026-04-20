@@ -43,3 +43,7 @@ func (rs *RollingSlice[T]) AsSlice() []T {
 func (rs *RollingSlice[T]) Len() int {
 	return len(rs.slice)
 }
+
+func (rs *RollingSlice[T]) AtCapacity() bool {
+	return len(rs.slice) == rs.size
+}
