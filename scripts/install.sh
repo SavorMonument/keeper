@@ -3,6 +3,7 @@
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 REPO_DIR="${SCRIPT_DIR}/.."
 DEPLOYMENT_DIR=deployments/node
+NODE_ARCHITECTURE="amd64"
 
 generate_invetory_file() {
   python3 "${SCRIPT_DIR}/generate_inventory.py" > "${DEPLOYMENT_DIR}/inventory.yml"
@@ -32,7 +33,7 @@ generate_ca_cert() {
   fi
 
   openssl req -new -x509 -days 3650 -key "${CA_KEY}" -out "${CA_CERT}" \
-    -subj "/CN=Keeper CA/O=Keeper/C=US"
+    -subj "/CN=Keeper CA/O=Keeper/C=RO"
   if [ $? -ne 0 ]; then
     echo "Failed to generate CA certificate"
     exit 1
@@ -45,14 +46,12 @@ prep_os() {
   ansible-playbook\
     -i "${DEPLOYMENT_DIR}/inventory.yml"\
     "${DEPLOYMENT_DIR}/prep_playbook.yml"\
-    # --tags curent\
-    # --ask-become-pass\
 }
 
 build_go() {
 	 echo "Building keeper binaries..."
 	 mkdir -p "${REPO_DIR}/bin"
-	 GOOS=linux GOARCH=amd64 go build \
+	 GOOS=linux GOARCH=$NODE_ARCHITECTURE go build \
 	   -o "${REPO_DIR}/bin/keeper" \
 	   "${REPO_DIR}/cmd/keeper"
 	 if [ $? -ne 0 ]; then
@@ -60,7 +59,7 @@ build_go() {
 	   exit 1
 	 fi
 
-	 GOOS=linux GOARCH=amd64 go build \
+	 GOOS=linux GOARCH=$NODE_ARCHITECTURE go build \
 	   -o "${REPO_DIR}/bin/keepertui" \
 	   "${REPO_DIR}/cmd/keepertui"
 	 if [ $? -ne 0 ]; then
@@ -121,5 +120,14 @@ elif [ "$1" == "build" ]; then
 elif [ "$1" == "test" ]; then
    go test -count=1 "${SCRIPT_DIR}/../internal/cluster/..."
 else 
-  echo "Usage: $0 full|deploy|deploy_fast|restart_all|stop|build|test"
+  echo "Usage: $0 full|deploy|deploy_fast|restart_all|stop|build|test
+
+  full - Run the entire installation process (generate inventory, CA cert, prep OS, build Go binaries, deploy)
+  deploy - Generate inventory, build Go binaries, and deploy to nodes
+  deploy_fast - Only build Go binaries and deploy to nodes through ssh (fastest method for iterative development)
+  restart_all - Restart keeper service on all nodes
+  stop - Stop keeper daemon on all nodes
+  build - Build the Go binaries without deploying
+  test - Run unittests
+  "
 fi

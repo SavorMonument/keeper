@@ -114,7 +114,7 @@
           ansible.builtin.git:
             repo: https://github.com/LINBIT/drbd-utils.git
             dest: /usr/local/src/drbd-utils
-            version: master
+            version: 9.23.1
             recursive: yes
 
         - name: Compile and Install

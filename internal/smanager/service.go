@@ -101,7 +101,7 @@ func (sm *ServiceManager) tryRollBack(rollbackFuncs []func() error) {
 	for i := len(rollbackFuncs) - 1; i >= 0; i-- {
 		if err := rollbackFuncs[i](); err != nil {
 			// Log the error but continue rolling back
-			slog.Error("rollback failed, continuing...", "error", err)
+			slog.Error("error during rollback", "error", err)
 		}
 	}
 }

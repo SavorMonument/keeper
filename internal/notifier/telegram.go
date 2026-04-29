@@ -17,7 +17,7 @@ type telegramNotificationGateway struct {
 	b        *bot.Bot
 }
 
-func newTelegramnoficationGatewayFromConfig(conf *config.Config, idx int) (*telegramNotificationGateway, error) {
+func newTelegramNoficationGatewayFromConfig(conf *config.Config, idx int) (*telegramNotificationGateway, error) {
 	if conf.TelegramNotifications[idx].Token == "" || conf.TelegramNotifications[idx].ChatID == "" {
 		return nil, fmt.Errorf("incomplete Telegram configuration")
 	}

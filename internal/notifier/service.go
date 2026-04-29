@@ -50,7 +50,7 @@ func NewNotifierServiceFromConfig(conf *config.Config, thisNodeID int) (*Notifie
 			severity = Low
 		}
 
-		telegramChan, err := newTelegramnoficationGatewayFromConfig(conf, idx)
+		telegramChan, err := newTelegramNoficationGatewayFromConfig(conf, idx)
 		if err != nil {
 			slog.Warn("failed to create telegram gateway, skipping", "error", err)
 			continue

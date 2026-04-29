@@ -26,7 +26,7 @@ def generate(config: dict[str, t.Any]):
         "drbd_disk": node.get("drbd_disk"),
         "is_primary": (
             idx == 0
-        ),  # Designate the first node as the initial sync source
+        ),
     }
 
   yaml.dump(inventory, sys.stdout, default_flow_style=False)
