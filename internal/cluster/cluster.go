@@ -406,6 +406,7 @@ func (c *Cluster) checkAndDoStateChange(
 ) {
 	c.localNodeProxy.UpdateLastHeartbeat()
 	c.updateStaleNodes()
+	c.hasQuorum = c.quorumCheck()
 	c.localNodeProxy.SetPrimaryVoteID(
 		outgoingEventCh, c.serviceManager, c.determinePrimaryID())
 	transition := c.stateMachine.Transition(c.currentStateSnapshot())
@@ -617,11 +618,10 @@ func (c *Cluster) quorumHealthEvent(
 	outgoingEventCh chan<- *Event,
 	quorumState bool,
 ) {
-	slog.Info("Received quorum state change", "hasQuorum", quorumState)
-	if !c.stateMachine.IsInitilizing() {
-		c.notifService.SendNotification(notifier.High, "Quorum state change", fmt.Sprintf("quorum: %t", quorumState))
-	}
-	c.hasQuorum = quorumState
+	// if !c.stateMachine.IsInitilizing() {
+	// 	c.notifService.SendNotification(notifier.High, "Quorum state change", fmt.Sprintf("quorum: %t", quorumState))
+	// }
+	// c.hasQuorum = quorumState
 	c.setCheckState()
 }
 
@@ -674,6 +674,23 @@ func (c *Cluster) processClusterEvent(ctx context.Context, outgoingEventCh chan<
 				outgoingEventCh,
 				c.serviceManager,
 				false)
+		case UpdateServices:
+			if err := c.serviceManager.Update(ctx); err != nil {
+				slog.Info("Services updated successfully")
+			} else {
+				slog.Error("Failed to update services", "error", err)
+			}
+		case RestartServices:
+			if err := c.serviceManager.Stop(ctx); err != nil {
+				slog.Error("Failed to stop services for restart", "error", err)
+			} else {
+				slog.Info("Services stopped successfully for restart")
+			}
+			if err := c.serviceManager.Start(ctx); err != nil {
+				slog.Error("Failed to start services after restart", "error", err)
+			} else {
+				slog.Info("Services started successfully after restart")
+			}
 		default:
 			slog.Warn("Received unknown cluster command", "command", d.Command)
 		}

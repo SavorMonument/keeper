@@ -35,7 +35,7 @@ func Subscribe(ctx context.Context, cfg *config.Config, onLog func(string, ...an
 	_ = sub.SetTcpKeepaliveIdle(30)
 
 	for _, node := range cfg.Nodes {
-		addr := fmt.Sprintf("tcp://%s:%d", node.IP, cfg.Cluster.ZMQStartPort)
+		addr := fmt.Sprintf("tcp://%s:%d", node.IP, cfg.Cluster.ZMQPort)
 		if err := sub.Connect(addr); err != nil {
 			onLog("connect failed %s (%v)", addr, err)
 			continue
@@ -119,7 +119,7 @@ func PublishExternalCommand(cfg *config.Config, nodeID int, command cluster.Exte
 		_ = socket.Close()
 	}()
 
-	addr := fmt.Sprintf("tcp://%s:%d", nodeIP, cluster.ExternalCommandPort(cfg.Cluster.ZMQStartPort))
+	addr := fmt.Sprintf("tcp://%s:%d", nodeIP, cluster.ExternalCommandPort(cfg.Cluster.ZMQPort))
 	if err := socket.Connect(addr); err != nil {
 		return fmt.Errorf("connect to %s: %w", addr, err)
 	}

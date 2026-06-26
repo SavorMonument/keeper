@@ -43,7 +43,7 @@ func generateServiceCert(
 		return fmt.Errorf("failed to decode CA key PEM")
 	}
 
-	var caPrivKey interface{}
+	var caPrivKey any
 	caPrivKey, err = x509.ParsePKCS8PrivateKey(caKeyBlock.Bytes)
 	if err != nil {
 		// Fall back to PKCS1 RSA or EC keys embedded by older openssl versions.

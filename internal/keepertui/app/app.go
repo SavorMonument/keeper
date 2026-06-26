@@ -87,9 +87,9 @@ func NewAppFromConfig(cfg *config.Config) (*App, error) {
 
 func (a *App) updateFooter() {
 	if a.selectMode {
-		a.footer.SetText(" mode: SELECT | tab toggle mode | arrows select row | f force_unhealthy | c clear | q quit")
+		a.footer.SetText(" mode: SELECT | tab toggle mode | arrows select row | f force_unhealthy | c clear | u update services | r restart services | q quit")
 	} else {
-		a.footer.SetText(" mode: VIEW | tab toggle mode | no row selection | f/c disabled | q quit")
+		a.footer.SetText(" mode: VIEW | tab toggle mode | no row selection | f/c/u/r disabled | q quit")
 	}
 }
 
@@ -151,6 +151,32 @@ func (a *App) Run(
 				return nil
 			}
 			a.showConfirmSend(nodeID, cluster.ForceUnhleathyClearECommand)
+			return nil
+		}
+		if event.Rune() == 'u' || event.Rune() == 'U' {
+			if !a.selectMode {
+				a.model.appendLogf("switch to SELECT mode (tab) to send commands")
+				return nil
+			}
+			nodeID := selectedNodeID(a.table)
+			if nodeID < 0 {
+				a.model.appendLogf("select a target node first")
+				return nil
+			}
+			a.showConfirmSend(nodeID, cluster.UpdateServices)
+			return nil
+		}
+		if event.Rune() == 'r' || event.Rune() == 'R' {
+			if !a.selectMode {
+				a.model.appendLogf("switch to SELECT mode (tab) to send commands")
+				return nil
+			}
+			nodeID := selectedNodeID(a.table)
+			if nodeID < 0 {
+				a.model.appendLogf("select a target node first")
+				return nil
+			}
+			a.showConfirmSend(nodeID, cluster.RestartServices)
 			return nil
 		}
 		return event

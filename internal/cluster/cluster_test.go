@@ -105,11 +105,14 @@ func newTestCluster(nodeCount int, thisNodeIdx int) *Cluster {
 		}
 	}
 
+	sm := newClusterStateMachine()
+	sm.startTimestamp = time.Now().Add(-InitializationDelay).Unix()
+
 	return &Cluster{
 		nodes:             nodes,
 		localNodeProxy:    NewNodeProxy(nodes[thisNodeIdx]),
 		hasQuorum:         false,
-		stateMachine:      newClusterStateMachine(),
+		stateMachine:      sm,
 		gatewayAsWitness:  true,
 		heartbeatInterval: 5 * time.Second,
 		vip:               "10.0.0.100/24",
@@ -127,7 +130,7 @@ func newTestCluster(nodeCount int, thisNodeIdx int) *Cluster {
 		checkState:       make(chan struct{}, 1),
 		gatewayURI:       "gateway.local:443",
 		drbdResourceName: "cluster_storage",
-		zmqPort:      5000,
+		zmqPort:          5000,
 	}
 }
 
@@ -367,6 +370,7 @@ func TestCheckIfThisNodeNeedsAStateChange_DemotionStopsService(t *testing.T) {
 	c := newTestCluster(3, 0)
 	sh := &fakeServiceHandler{}
 	c.serviceManager = sh
+	c.hasQuorum = true
 
 	c.nodes[0].State = StatePrimary
 	c.nodes[0].GatewayHealthy = false
@@ -378,14 +382,14 @@ func TestCheckIfThisNodeNeedsAStateChange_DemotionStopsService(t *testing.T) {
 	outCh := make(chan *Event, 10)
 	c.checkAndDoStateChange(context.Background(), outCh)
 
-	if c.nodes[0].State != StateSecondary {
-		t.Errorf("role = %v, want RoleSecondary", c.nodes[0].State)
+	if c.nodes[0].State != StateDegraded {
+		t.Errorf("role = %v, want RoleDegraded", c.nodes[0].State)
 	}
 	if sh.stopCalls != 1 {
 		t.Errorf("Stop calls = %d, want 1", sh.stopCalls)
 	}
-	if len(outCh) != 1 {
-		t.Fatalf("expected 1 event on outCh, got %d", len(outCh))
+	if len(outCh) != 2 {
+		t.Fatalf("expected 2 events on outCh, got %d", len(outCh))
 	}
 }
 
@@ -393,6 +397,7 @@ func TestCheckIfThisNodeNeedsAStateChange_PromotionStartsService(t *testing.T) {
 	c := newTestCluster(3, 0)
 	sh := &fakeServiceHandler{}
 	c.serviceManager = sh
+	c.hasQuorum = true
 
 	c.nodes[0].State = StateSecondary
 	setNodeHealthy(c.nodes[0])
@@ -408,8 +413,8 @@ func TestCheckIfThisNodeNeedsAStateChange_PromotionStartsService(t *testing.T) {
 	if sh.startCalls != 1 {
 		t.Errorf("Start calls = %d, want 1", sh.startCalls)
 	}
-	if len(outCh) != 1 {
-		t.Fatalf("expected 1 event on outCh, got %d", len(outCh))
+	if len(outCh) != 2 {
+		t.Fatalf("expected 2 events on outCh, got %d", len(outCh))
 	}
 }
 
@@ -417,8 +422,10 @@ func TestCheckIfThisNodeNeedsAStateChange_NoChange(t *testing.T) {
 	c := newTestCluster(3, 0)
 	sh := &fakeServiceHandler{}
 	c.serviceManager = sh
+	c.hasQuorum = true
 
 	c.nodes[0].State = StateSecondary
+	c.stateMachine.state = machineStateSecondary
 	setNodeHealthy(c.nodes[0])
 	setNodeHealthy(c.nodes[1])
 	c.nodes[1].State = StatePrimary
@@ -522,8 +529,8 @@ func TestStart_ProcessesHeartbeatEvent(t *testing.T) {
 
 	_ = c.Start(ctx)
 
-	if c.nodes[2].LastHeartbeat != 0 {
-		t.Errorf("node 2 lastHeartbeat = %d, want 0", c.nodes[2].LastHeartbeat)
+	if c.nodes[2].LastHeartbeat != now {
+		t.Errorf("node 2 lastHeartbeat = %d, want %d", c.nodes[2].LastHeartbeat, now)
 	}
 }
 

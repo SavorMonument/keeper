@@ -13,6 +13,8 @@ type ExternalCommand int
 const (
 	ForceUnhleathyECommand      ExternalCommand = iota
 	ForceUnhleathyClearECommand ExternalCommand = iota
+	UpdateServices              ExternalCommand = iota
+	RestartServices             ExternalCommand = iota
 )
 
 func (c ExternalCommand) String() string {
@@ -21,6 +23,10 @@ func (c ExternalCommand) String() string {
 		return "ForceUnhealthy"
 	case ForceUnhleathyClearECommand:
 		return "ForceUnhealthyClear"
+	case UpdateServices:
+		return "UpdateServices"
+	case RestartServices:
+		return "RestartServices"
 	default:
 		return "UnknownExternalCommand"
 	}
@@ -389,5 +395,5 @@ func isValidRole(r State) bool {
 }
 
 func isValidExternalCommand(c ExternalCommand) bool {
-	return c >= ForceUnhleathyECommand && c <= ForceUnhleathyClearECommand
+	return c >= ForceUnhleathyECommand && c <= RestartServices
 }

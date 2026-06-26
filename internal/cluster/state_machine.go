@@ -242,6 +242,22 @@ func (m *clusterStateMachine) isPrimaryMaterial(snapshot clusterStateSnapshot) b
 	return false
 }
 
+func (m *clusterStateMachine) shouldPromote(snapshot clusterStateSnapshot) bool {
+	return m.isPrimaryMaterial(snapshot)
+}
+
+func (m *clusterStateMachine) shouldDemote(snapshot clusterStateSnapshot) bool {
+	if snapshot.LocalNodeProxy.State() != StatePrimary {
+		return false
+	}
+
+	if ok, _ := m.isDegradedMaterial(snapshot); ok {
+		return true
+	}
+
+	return !m.isPrimaryMaterial(snapshot)
+}
+
 func (m *clusterStateMachine) countPrimaryVotes(snapshot clusterStateSnapshot, id int) int {
 	return util.CountF(snapshot.Nodes, func(node *Node) bool {
 		return node.PrimaryVoteID == id

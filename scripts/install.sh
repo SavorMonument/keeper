@@ -45,13 +45,13 @@ generate_ca_cert() {
 prep_os() {
   ansible-playbook\
     -i "${DEPLOYMENT_DIR}/inventory.yml"\
-    "${DEPLOYMENT_DIR}/prep_playbook.yml"\
+    "${DEPLOYMENT_DIR}/prep_playbook.yml"
 }
 
 build_go() {
 	 echo "Building keeper binaries..."
 	 mkdir -p "${REPO_DIR}/bin"
-	 GOOS=linux GOARCH=$NODE_ARCHITECTURE go build \
+	 GOOS=linux GOARCH=${NODE_ARCHITECTURE} go build \
 	   -o "${REPO_DIR}/bin/keeper" \
 	   "${REPO_DIR}/cmd/keeper"
 	 if [ $? -ne 0 ]; then
@@ -59,7 +59,7 @@ build_go() {
 	   exit 1
 	 fi
 
-	 GOOS=linux GOARCH=$NODE_ARCHITECTURE go build \
+	 GOOS=linux GOARCH=${NODE_ARCHITECTURE} go build \
 	   -o "${REPO_DIR}/bin/keepertui" \
 	   "${REPO_DIR}/cmd/keepertui"
 	 if [ $? -ne 0 ]; then
