@@ -234,7 +234,6 @@ func (m *clusterStateMachine) isPrimaryMaterial(snapshot clusterStateSnapshot) b
 	}
 
 	votes := m.countPrimaryVotes(snapshot, snapshot.LocalNodeProxy.ID())
-	fmt.Printf("Node %d has %d primary votes\n", snapshot.LocalNodeProxy.ID(), votes)
 	if votes >= snapshot.RequiredNodesForQuorum {
 		return true
 	}

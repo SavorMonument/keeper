@@ -676,9 +676,9 @@ func (c *Cluster) processClusterEvent(ctx context.Context, outgoingEventCh chan<
 				false)
 		case UpdateServices:
 			if err := c.serviceManager.Update(ctx); err != nil {
-				slog.Info("Services updated successfully")
-			} else {
 				slog.Error("Failed to update services", "error", err)
+			} else {
+				slog.Info("Services updated successfully")
 			}
 		case RestartServices:
 			if err := c.serviceManager.Stop(ctx); err != nil {
